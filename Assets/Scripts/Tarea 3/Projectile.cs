@@ -112,7 +112,7 @@ public class Projectile : MonoBehaviour
                 effectRotation
             );
         }
-        else
+        else if (!isEnemy)
         {
             Debug.LogError("Falta ImpactEffectPool en la escena.");
         }
