@@ -11,43 +11,41 @@
 
 ### Descripción de la Escena
 
-La escena **`PatronObserver.unity`** implementa un sistema de salud (`100 HP`) donde el jugador recibe daño (`-20 HP`) o se cura (`+15 HP`) mediante teclado o botones en pantalla. Cada cambio notifica de forma reactiva a la barra de vida, al panel de *Game Over*, a los efectos de sonido, al *camera shake* y a un detector de logros en consola, **sin que `PlayerHealth` conozca a ninguno de estos sistemas**.
+En esta práctica construiremos desde cero una escena interactiva de salud (`100 HP`) donde el jugador recibe daño (`-20 HP`) o se cura (`+15 HP`) mediante teclado o botones en pantalla. Cada cambio notificará de forma reactiva a la barra de vida, al panel de *Game Over*, a los efectos de sonido, a una sacudida de cámara (*camera shake*) y a un sistema de logros en consola, **sin que la lógica central del jugador tenga referencias a ninguno de estos sistemas**.
 
 ---
 
 ## ¿Qué vamos a aprender con este ejercicio?
 
-El objetivo de esta práctica es evitar el error clásico de meter UI, sonidos, cámara y reglas de vida dentro de un mismo script. Para lograrlo, aplicamos dos conceptos que primero conviene entender **por separado**:
+Un problema frecuente al programar videojuegos en Unity es concentrar reglas de juego, interfaz gráfica (`Canvas`), sonidos y efectos de cámara dentro de un solo script. Cuando todo depende de todo, cualquier cambio rompe el proyecto. Para evitarlo, aprenderemos dos conceptos fundamentales y veremos cómo trabajan juntos:
 
-### 1. El Patrón Observer (de forma aislada)
+### 1. El Patrón Observer
 
-Imagina una **estación de radio**: la emisora transmite una señal al aire sin saber quién ni cuántos aparatos la están escuchando.
+Imagina una **estación de radio**: la emisora transmite una señal al aire sin saber quién ni cuántos receptores la están escuchando.
 
-- **¿Qué problema resuelve?** Permite que un objeto (**Publisher**) avise que algo ocurrió (`System.Action`) sin tener referencias directas a los sistemas que reaccionan (**Observers**).
-- **Ciclo de vida seguro (`OnEnable` / `OnDisable`):** Cada observador "sintoniza" el evento con `+=` en `OnEnable()` y se desconecta con `-=` en `OnDisable()`. Así evitamos fugas de memoria (*memory leaks*) o errores cuando un objeto se apaga o se destruye.
-- **¿Qué hace referencia a Observer en nuestro código?** Los eventos `event Action` declarados en `PlayerHealth` (`OnHealthChanged`, `OnDamaged`, `OnHealed`, `OnPlayerDied`) y los suscriptores que reaccionan a ellos, como `AudioFeedbackObserver` y `CameraAndLogObserver`.
+- **¿En qué consiste?** Un objeto emisor (**Publisher**) anuncia que ocurrió un evento (en C#, mediante `System.Action`) sin conocer ni guardar referencias hacia los sistemas que reaccionan (**Observers**).
+- **Gestión del ciclo de vida (`OnEnable` / `OnDisable`):** En Unity, cada observador se suscribe al evento al activarse (`+=` en `OnEnable`) y se desuscribe al desactivarse (`-=` en `OnDisable`). Esto evita fugas de memoria (*memory leaks*) y errores cuando un objeto se apaga o se destruye.
 
 ```mermaid
 flowchart LR
     classDef pub fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#0f172a
     classDef sub fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
 
-    P["Publisher (Emite eventos Action)"]:::pub
-    O1["Observer A (Audio)"]:::sub
-    O2["Observer B (Camara / Logs)"]:::sub
+    P["Publisher (Emite eventos)"]:::pub
+    O1["Observer A (Ej. Sonido)"]:::sub
+    O2["Observer B (Ej. Camara)"]:::sub
 
     P -. "Notifica sin conocerlos" .-> O1
     P -. "Notifica sin conocerlos" .-> O2
 ```
 
-### 2. La Arquitectura MVP — Model-View-Presenter (de forma aislada)
+### 2. La Arquitectura MVP (Model-View-Presenter)
 
-Mientras Observer trata sobre *notificar eventos*, **MVP** trata sobre **cómo organizar una interfaz gráfica (UI)** dividiéndola en tres responsabilidades para que el `Canvas` nunca contenga reglas del juego:
+Mientras Observer define *cómo notificar sucesos*, **MVP** define **cómo organizar una interfaz gráfica (UI)** separándola en tres capas para que los controles visuales nunca contengan reglas del juego:
 
-- **Model (Datos y reglas):** Guarda la información real y valida las reglas de negocio. No sabe que existe una pantalla ni botones.
-- **View Pasiva (Pantalla "tonta"):** Solo dibuja lo que le ordenan (`Slider`, `TextMeshPro`, paneles) y avisa cuando el usuario pulsa un botón. No calcula ni decide nada.
-- **Presenter (Mediador / Traductor):** Está en medio de los dos. Recibe los clics de la `View` para pedir cambios al `Model`, y toma los datos nuevos del `Model` para mandarlos a pintar en la `View`.
-- **¿Qué hace referencia a MVP en nuestro código?** La tríada formada por `PlayerHealth` (**Model**), `HealthView` (**View pasiva** en el `Canvas`) y `HealthPresenter` (**Presenter**).
+- **Model (Datos y reglas):** Almacena el estado real y valida las reglas de negocio. No sabe que existe una pantalla ni botones.
+- **View Pasiva (Interfaz visual):** Solo muestra en pantalla lo que le indican (barras, textos, paneles) y avisa cuando el usuario interactúa con un botón. No calcula ni toma decisiones.
+- **Presenter (Mediador):** Conecta a ambos. Recibe las acciones del usuario desde la `View` para solicitar cambios al `Model`, y recibe los nuevos datos del `Model` para ordenarle a la `View` qué dibujar.
 
 ```mermaid
 flowchart LR
@@ -58,23 +56,25 @@ flowchart LR
     PR["Presenter (Mediador)"]:::mvp
     V["View Pasiva (Controles UI)"]:::mvp
 
-    M <-->|"Lee estado / Pide cambios"| PR
-    PR <-->|"Actualiza UI / Recibe clics"| V
+    M <-->|"Estado / Cambios"| PR
+    PR <-->|"Dibuja UI / Recibe clics"| V
 ```
+
+### 3. ¿Cómo conviven el Patrón Observer y MVP?
+
+Ambos conceptos no compiten entre sí, sino que **se complementan**:
+
+1. **Un mismo núcleo cumple dos roles:** El componente que guarda los datos del juego actúa como **Model** para la arquitectura MVP y, al mismo tiempo, como **Publisher** para el patrón Observer.
+2. **MVP usa Observer para comunicarse:** En lugar de que el `Presenter` revise los datos en cada fotograma (`Update`), se suscribe como **un Observer más** a los eventos del `Model`.
+3. **¿Cuándo usar Observer puro y cuándo sumar MVP?**
+   - **Comunicación de 1 vía (solo reaccionar):** Sistemas como el audio, efectos de cámara o logros solo reaccionan cuando algo ocurre, pero nunca modifican los datos. Para ellos basta un **Observer puro**.
+   - **Comunicación de 2 vías (mostrar y modificar):** Una interfaz con botones muestra información *y además* envía órdenes del jugador hacia la lógica. Ahí aplicamos **MVP** apoyado en **Observer**.
 
 ---
 
 ## Arquitectura del Sistema
 
-### ¿Cómo conviven Observer y MVP juntos en este proyecto?
-
-Una vez entendidos por separado, ver cómo encajan en la escena es muy sencillo: **no compiten entre sí, se encastran uno con otro**:
-
-1. **`PlayerHealth` cumple los dos papeles al mismo tiempo:** Es el **Publisher** del patrón Observer y, a la vez, es el **Model** de MVP.
-2. **MVP usa Observer por dentro para enterarse de los cambios:** En lugar de que `HealthPresenter` pregunte en cada `Update()` cuánta vida queda, **se suscribe como un Observer más** a los eventos de `PlayerHealth` (y también escucha los eventos de clic de `HealthView`).
-3. **Regla práctica de diseño en el proyecto:**
-   - **Sistemas de 1 sola vía (solo reaccionan):** El **Audio** y la **Cámara** nunca modifican la vida del jugador, solo reaccionan cuando cambia. Por eso usan **Observer puro**.
-   - **Sistemas de 2 vías (muestran y modifican):** La **UI** muestra la barra de vida *y además* tiene botones que dañan o curan al jugador. Por eso usa **MVP** apoyado en **Observer**, manteniendo el `Canvas` libre de lógica de negocio.
+Siguiendo los principios anteriores, a lo largo de la guía construiremos **5 scripts** organizados de la siguiente manera:
 
 *(Línea punteada `-.->` = evento `Action` desacoplado · Línea continua `-->` = llamada directa a método)*
 
@@ -97,23 +97,21 @@ flowchart LR
     end
 
     Model -. "Eventos de salud" .-> Presenter
-    Presenter -- "Pinta UI" --> View
+    Presenter -- "Actualiza UI" --> View
     View -. "Clics de botones" .-> Presenter
-    Presenter -- "TakeDamage / Heal" --> Model
+    Presenter -- "Daño / Curación" --> Model
 
     Model -. "Eventos de salud" .-> Audio
     Model -. "Eventos de salud" .-> Cam
 ```
 
-### Rol de cada Script del Proyecto
-
-| Script | Patrón al que pertenece | Rol | Responsabilidad Principal | ¿A quién conoce? |
-| :--- | :--- | :--- | :--- | :--- |
-| `PlayerHealth.cs` | **Observer + MVP** | **Publisher / Model** | Guarda la vida (`0..100`), procesa `TakeDamage` y `Heal`, lee teclas `D`/`H` y emite 4 eventos `Action`. | **A nadie** (0 suscriptores). |
-| `HealthView.cs` | **MVP** | **View Pasiva** | Actualiza `healthSlider`, `healthText` y `gameOverPanel`; avisa cuando se pulsan los botones. | Solo a sus controles UI (`Slider`, `TMP`, `Button`). |
-| `HealthPresenter.cs` | **MVP + Observer** | **Presenter (y Observer)** | Se suscribe a `PlayerHealth` para pintar `HealthView`, y escucha los botones de `HealthView` para llamar a `PlayerHealth`. | A `PlayerHealth` y `HealthView`. |
-| `AudioFeedbackObserver.cs` | **Observer** | **Observer Puro** | Se suscribe a daño, curación y muerte para reproducir `Damage.mp3`, `Heal.mp3` y `Dead.mp3`. | A `PlayerHealth` y `AudioSource`. |
-| `CameraAndLogObserver.cs` | **Observer** | **Observer Puro** | Se suscribe a daño y muerte para ejecutar `ShakeCamera()`, registrar logs y desbloquear el logro al 3.er golpe. | A `PlayerHealth` y `Main Camera`. |
+| Script a crear | Patrón | Rol | Qué hará en la escena |
+| :--- | :--- | :--- | :--- |
+| `PlayerHealth.cs` | **Observer + MVP** | **Publisher / Model** | Controlará los puntos de vida (`0..100`) y emitirá eventos cuando cambien, sin conocer a ningún otro script. |
+| `HealthView.cs` | **MVP** | **View Pasiva** | Actualizará la barra, el texto y el panel de *Game Over*, y avisará cuando se pulsen los botones. |
+| `HealthPresenter.cs` | **MVP + Observer** | **Presenter** | Conectará `PlayerHealth` con `HealthView` en ambos sentidos. |
+| `AudioFeedbackObserver.cs` | **Observer** | **Observer Puro** | Escuchará los eventos de salud para reproducir sonidos de daño, curación y muerte. |
+| `CameraAndLogObserver.cs` | **Observer** | **Observer Puro** | Escuchará los impactos para agitar la cámara, escribir en consola y desbloquear un logro. |
 
 ---
 
@@ -436,6 +434,22 @@ public class CameraAndLogObserver : MonoBehaviour
 | **`FeedbackObserver`** | `CameraAndLogObserver` | `Player Health = Player` · `Camera Transform = Main Camera` · `Shake = 0.15s / 0.2`. |
 
 Pulsa **Play** en Unity y verifica que la barra inicia en `100 / 100` con `GameOverPanel` oculto.
+
+---
+
+### Análisis del Código Implementado: ¿Cómo se aplicaron Observer y MVP?
+
+Ahora que ya escribiste y conectaste los 5 scripts, revisa cómo cada concepto teórico cobra vida exactamente en tu código:
+
+- **Dónde está el Patrón Observer:**
+  - En **`PlayerHealth.cs`**, las líneas `public event Action...` definen la "señal de radio" y `?.Invoke(...)` emite el aviso sin saber si alguien escucha (`PlayerHealth` no importa `UnityEngine.UI`, `TMPro`, `AudioSource` ni `Camera`).
+  - En **`AudioFeedbackObserver.cs`**, **`CameraAndLogObserver.cs`** y **`HealthPresenter.cs`**, los métodos `OnEnable()` (`+=`) y `OnDisable()` (`-=`) conectan y desconectan esa señal de forma segura.
+- **Dónde está la Arquitectura MVP:**
+  - **`PlayerHealth.cs` (Model):** Decide que la vida nunca baje de `0` (`Mathf.Max`), nunca pase de `maxHealth` (`Mathf.Min`) y que un jugador muerto no pueda curarse.
+  - **`HealthView.cs` (View Pasiva):** Solo cambia `healthSlider.value`, `healthText.text` y `gameOverPanel.SetActive(...)`, y convierte `onClick` de los botones en eventos `OnDamageButtonClicked` y `OnHealButtonClicked`.
+  - **`HealthPresenter.cs` (Presenter):** Une ambas piezas sin que `PlayerHealth` conozca al `Canvas` ni `HealthView` conozca las reglas de daño o curación.
+- **Cómo conviven ambos en ejecución:**
+  - Cuando presionas **`BtnTakeDamage`**, viaja por **MVP** (`HealthView` → `HealthPresenter` → `PlayerHealth.TakeDamage(20)`), y la respuesta regresa por **Observer** disparando al mismo tiempo la actualización de la barra (`HealthPresenter`), el sonido (`AudioFeedbackObserver`) y la vibración de cámara con el conteo de logros (`CameraAndLogObserver`).
 
 ---
 
