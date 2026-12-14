@@ -5,13 +5,13 @@
 | **Proyecto** | `Pro_Avd_Vid_B2` — Práctica de Patrón Observer y MVP |
 | **Asignatura** | Programación Avanzada de Videojuegos (**RVV505**) |
 | **Bloque Temático** | Bloque 1 — Patrones de Diseño III: **1.4.1 Observer Pattern** y **1.4.2 Model-View-Presenter (MVP)** |
-| **Motor / Entorno** | Unity 6 (`6000.6.6f1`), URP, Unity Input System (`1.20.0`), TextMeshPro |
+| **Motor / Entorno** | Unity 6 (`6000.6.6f1`), URP, Unity UI (`uGUI`), TextMeshPro |
 | **Escena Principal** | `Assets/Scenes/Patron Observer/PatronObserver.unity` |
 | **Scripts** | `Assets/Scripts/PatronObserver/` |
 
 ### Descripción de la Escena
 
-En esta práctica construiremos desde cero una escena interactiva de salud (`100 HP`) donde el jugador recibe daño (`-20 HP`) o se cura (`+15 HP`) mediante teclado o botones en pantalla. Cada cambio notificará de forma reactiva a la barra de vida, al panel de *Game Over*, a los efectos de sonido, a una sacudida de cámara (*camera shake*) y a un sistema de logros en consola, **sin que la lógica central del jugador tenga referencias a ninguno de estos sistemas**.
+En esta práctica construiremos desde cero una escena interactiva de salud (`100 HP`) donde el jugador recibe daño (`-20 HP`) o se cura (`+15 HP`) mediante botones en pantalla. Cada cambio notificará de forma reactiva a la barra de vida, al panel de *Game Over*, a los efectos de sonido, a una sacudida de cámara (*camera shake*) y a un sistema de logros en consola, **sin que la lógica central del jugador tenga referencias a ninguno de estos sistemas**.
 
 ---
 
@@ -146,10 +146,9 @@ Crea el script `PlayerHealth.cs` y adjúntalo al objeto **`Player`**:
 ```csharp
 using System; // Necesario para usar System.Action
 using UnityEngine;
-using UnityEngine.InputSystem; // Nuevo Input System de Unity
 
 // ROL DOBLE:
-// - En MVP es el MODEL (guarda datos y reglas de negocio de la salud).
+// - En MVP es el MODEL (guarda datos y reglas de negocio puras de la salud).
 // - En Observer es el PUBLISHER (emite avisos sin conocer a quién escucha).
 public class PlayerHealth : MonoBehaviour
 {
@@ -158,7 +157,7 @@ public class PlayerHealth : MonoBehaviour
     private int currentHealth;
 
     // [OBSERVER - EVENTOS]: "Estaciones de radio" a las que otros scripts podrán suscribirse.
-    // Observa que aquí NO hay referencias a Slider, TextMeshPro, AudioSource ni Camera.
+    // Observa que aquí NO hay referencias a Slider, TextMeshPro, AudioSource, Camera ni Input.
     public event Action<int, int> OnHealthChanged; // Envía (vidaActual, vidaMaxima)
     public event Action<int> OnDamaged;            // Envía (cantidadDeDaño)
     public event Action<int> OnHealed;             // Envía (cantidadCurada)
@@ -171,15 +170,6 @@ public class PlayerHealth : MonoBehaviour
         // Publica el estado inicial cuando todos los Observers ya se suscribieron en su OnEnable().
         // El operador '?.' evita errores si nadie está escuchando todavía.
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
-    }
-
-    private void Update()
-    {
-        // Entrada de prueba por teclado (D = dañar, H = curar)
-        if (Keyboard.current == null) return;
-
-        if (Keyboard.current.dKey.wasPressedThisFrame) TakeDamage(20);
-        if (Keyboard.current.hKey.wasPressedThisFrame) Heal(15);
     }
 
     public void TakeDamage(int amount)
@@ -522,16 +512,16 @@ Ahora que ya escribiste y conectaste los 5 scripts, revisa cómo cada concepto t
 
 | Entrada | Acción | Efecto Esperado |
 | :--- | :--- | :--- |
-| Tecla **`D`** o botón **`BtnTakeDamage`** | `TakeDamage(20)` | Resta `20 HP`, actualiza barra y texto, reproduce `Damage.mp3`, agita la cámara e imprime el golpe en consola. |
-| Tecla **`H`** o botón **`BtnHeal`** | `Heal(15)` | Suma `15 HP` (máximo `100`, si sigue vivo), actualiza la UI y reproduce `Heal.mp3`. |
+| Botón **`BtnTakeDamage`** | `TakeDamage(20)` | Resta `20 HP`, actualiza barra y texto, reproduce `Damage.mp3`, agita la cámara e imprime el golpe en consola. |
+| Botón **`BtnHeal`** | `Heal(15)` | Suma `15 HP` (máximo `100`, si sigue vivo), actualiza la UI y reproduce `Heal.mp3`. |
 | **3 impactos recibidos** | Conteo en `CameraAndLogObserver` | Imprime `[Logro Desbloqueado] ¡Sobreviviente! Has resistido 3 impactos.` |
 | **Llegar a `0 HP`** | `OnPlayerDied` | Muestra `GameOverPanel`, reproduce `Dead.mp3`, imprime muerte en consola y bloquea nuevas curaciones o daños. |
 
 ### Prueba de Desacoplamiento (En Tiempo de Ejecución)
 
-Con la escena en modo **Play**, desactiva en la jerarquía cualquiera de los suscriptores y presiona **`D`** o **`H`**:
+Con la escena en modo **Play**, desactiva en la jerarquía cualquiera de los suscriptores y pulsa los botones **`BtnTakeDamage`** o **`BtnHeal`**:
 
-1. **Desactivar `AudioObserver`:** Se silencian los sonidos (`OnDisable` ejecuta `-=`), mientras UI, cámara y consola siguen funcionando.
-2. **Desactivar `FeedbackObserver`:** Cesan el *camera shake* y los logs, pero la UI y el audio continúan operando sin errores.
-3. **Desactivar `UIPresenter`:** La interfaz deja de actualizarse, pero `PlayerHealth` sigue procesando daño y curación internamente **sin lanzar ninguna `NullReferenceException`**.
-4. **Reactivar cualquiera de ellos:** `OnEnable()` vuelve a suscribir el componente al instante y retoma su comportamiento en el siguiente evento.
+1. **Desactivar `AudioObserver`:** Se silencian los sonidos (`OnDisable` ejecuta `-=`), mientras la UI, el *camera shake* y los logs en consola siguen funcionando normalmente.
+2. **Desactivar `FeedbackObserver`:** Cesan el *camera shake* y los mensajes en consola, pero la barra de vida y el audio continúan operando sin errores.
+3. **Desactivar `UIPresenter`:** Al pulsar los botones en pantalla, `HealthView` emite sus eventos con `?.Invoke()` **sin lanzar ninguna `NullReferenceException`** aunque el mediador esté apagado (dejando de enviar órdenes al `Model` y de actualizar la vista).
+4. **Reactivar cualquiera de ellos:** `OnEnable()` vuelve a suscribir el componente al instante y retoma su comportamiento en el siguiente clic.
