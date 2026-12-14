@@ -5,73 +5,161 @@
 | **Proyecto** | `Pro_Avd_Vid_B2` — Práctica de Patrón Observer y MVP |
 | **Asignatura** | Programación Avanzada de Videojuegos (**RVV505**) |
 | **Bloque Temático** | Bloque 1 — Patrones de Diseño III: **1.4.1 Observer Pattern** y **1.4.2 Model-View-Presenter (MVP)** |
-| **Entorno** | Unity 6 (`6000.6.6f1`), URP, Input System (`1.20.0`), TextMeshPro |
-| **Escena y Scripts** | `Assets/Scenes/Patron Observer/PatronObserver.unity` · `Assets/Scripts/PatronObserver/` |
+| **Motor / Entorno** | Unity 6 (`6000.6.6f1`), URP, Unity Input System (`1.20.0`), TextMeshPro |
+| **Escena Principal** | `Assets/Scenes/Patron Observer/PatronObserver.unity` |
+| **Scripts** | `Assets/Scripts/PatronObserver/` |
 
-![Arquitectura Observer + MVP en Unity](docs/images/arquitectura_observer_mvp.png)
+### Descripción de la Escena
 
-**Descripción breve:** Escena interactiva donde el jugador (`100 HP`) recibe daño (`-20`) o se cura (`+15`) por teclado o botones UI. Cada cambio actualiza la barra de salud, el panel de *Game Over*, los sonidos, el *camera shake* y un sistema de logros en consola, **sin que `PlayerHealth` tenga referencias a ninguno de ellos**.
+La escena **`PatronObserver.unity`** implementa un sistema de salud (`100 HP`) donde el jugador recibe daño (`-20 HP`) o se cura (`+15 HP`) mediante teclado o botones en pantalla. Cada cambio notifica de forma reactiva a la barra de vida, al panel de *Game Over*, a los efectos de sonido, al *camera shake* y a un detector de logros en consola, **sin que `PlayerHealth` conozca a ninguno de estos sistemas**.
+
+```mermaid
+flowchart LR
+    classDef model fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#0f172a
+    classDef mvp fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
+    classDef audio fill:#f3e8ff,stroke:#9333ea,stroke-width:2px,color:#0f172a
+    classDef cam fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+
+    PH["PlayerHealth (Model / Publisher)"]:::model
+    MVP_BOX["HealthPresenter + HealthView (UI MVP)"]:::mvp
+    AUD["AudioFeedbackObserver (SFX)"]:::audio
+    CAM["CameraAndLogObserver (Camara y Logros)"]:::cam
+
+    PH -. "OnHealthChanged / OnPlayerDied" .-> MVP_BOX
+    MVP_BOX -- "TakeDamage(20) / Heal(15)" --> PH
+    PH -. "OnDamaged / OnHealed / OnPlayerDied" .-> AUD
+    PH -. "OnDamaged / OnPlayerDied" .-> CAM
+```
 
 ---
 
 ## ¿Qué vamos a aprender con este ejercicio?
 
-- **Desacoplar la lógica del juego (`System.Action`):** Emitir eventos desde el modelo (`PlayerHealth`) para que la UI, el audio, la cámara y los logros reaccionen sin depender unos de otros.
-- **Evitar fugas de memoria (`OnEnable` / `OnDisable`):** Suscribirse con `+=` al activarse y desuscribirse con `-=` al desactivarse, evitando referencias colgantes (*memory leaks*).
-- **Aplicar Model-View-Presenter (MVP):** Separar los datos (**Model**), los controles visuales pasivos (**View**) y el mediador (**Presenter**) para lograr una interfaz reactiva, escalable y fácil de probar.
+- **Desacoplar la lógica del juego (`System.Action`):** El modelo (`PlayerHealth`) publica eventos con `?.Invoke(...)` sin guardar referencias a la UI, al audio ni a la cámara.
+- **Evitar fugas de memoria (`OnEnable` / `OnDisable`):** Cada observador se suscribe con `+=` en `OnEnable()` y se desuscribe con `-=` en `OnDisable()`, evitando referencias colgantes (*memory leaks*) al desactivar o destruir objetos.
+- **Aplicar Model-View-Presenter (MVP):**
+  - **Model (`PlayerHealth`):** Estado y reglas puras de salud (`0` a `100`).
+  - **View Pasiva (`HealthView`):** Solo dibuja el `Slider`, el texto `TMP` y el panel `Game Over`, y emite clics de botones sin lógica de negocio.
+  - **Presenter (`HealthPresenter`):** Mediador que sincroniza `Model` y `View` en ambos sentidos para lograr un sistema reactivo, escalable y fácil de probar.
 
 ---
 
 ## Arquitectura del Sistema
 
-| Script | Rol | Qué hace | ¿A quién conoce? |
+| Script | Rol Arquitectónico | Responsabilidad Principal | Dependencias |
 | :--- | :--- | :--- | :--- |
-| `PlayerHealth.cs` | **Model / Publisher** | Guarda la vida (`0..100`), procesa `TakeDamage` / `Heal`, lee teclas `D`/`H` y emite eventos. | **A nadie** (0 suscriptores). |
-| `HealthView.cs` | **View Pasiva (MVP)** | Actualiza `Slider`, `TextMeshPro` y `GameOverPanel`; emite clics de botones. | Solo a sus componentes UI. |
-| `HealthPresenter.cs` | **Presenter (MVP)** | Escucha al `Model` para pintar la `View`, y escucha a la `View` para modificar el `Model`. | A `PlayerHealth` y `HealthView`. |
-| `AudioFeedbackObserver.cs` | **Observer** | Reproduce `Damage.mp3`, `Heal.mp3` y `Dead.mp3` al escuchar eventos de salud. | A `PlayerHealth` y `AudioSource`. |
-| `CameraAndLogObserver.cs` | **Observer** | Ejecuta *camera shake*, imprime golpes en consola y desbloquea un logro al 3.er impacto. | A `PlayerHealth` y `Main Camera`. |
+| `PlayerHealth.cs` | **Model / Publisher** | Mantiene `maxHealth` (`100`) y `currentHealth`, ejecuta `TakeDamage` y `Heal`, lee teclas `D`/`H` y emite 4 eventos `Action`. | **Ninguna** (no conoce a ningún suscriptor). |
+| `HealthView.cs` | **View Pasiva (MVP)** | Actualiza `healthSlider`, `healthText` y `gameOverPanel`; expone `OnDamageButtonClicked` y `OnHealButtonClicked`. | Solo sus controles UI (`Slider`, `TMP`, `Button`). |
+| `HealthPresenter.cs` | **Presenter (MVP)** | Escucha al `Model` para actualizar la `View`, y escucha los botones de la `View` para invocar métodos del `Model`. | `PlayerHealth` y `HealthView`. |
+| `AudioFeedbackObserver.cs` | **Observer Independiente** | Escucha daño, curación y muerte para reproducir `Damage.mp3`, `Heal.mp3` y `Dead.mp3` con `PlayOneShot`. | `PlayerHealth` y `AudioSource`. |
+| `CameraAndLogObserver.cs` | **Observer Independiente** | Ejecuta la corrutina `ShakeCamera()`, registra impactos en consola y desbloquea un logro al 3.er golpe. | `PlayerHealth` y `Main Camera`. |
 
-### Flujo de Eventos y Dependencias
+### Diagrama Detallado de Notificaciones y Dependencias
 
-*(Línea continua `-->` = referencia directa · Línea punteada `-.->` = notificación por evento `Action`)*
+- **Línea continua (`-->`):** Llamada o referencia directa.
+- **Línea punteada (`-.->`):** Notificación desacoplada por evento `System.Action` (`+= OnEnable` / `-= OnDisable`).
 
 ```mermaid
-flowchart LR
-    Keys["Teclado (D / H)"] --> Model["PlayerHealth\n(Model / Publisher)"]
-    Btns["Botones UI"] --> View["HealthView\n(View Pasiva)"]
+flowchart TD
+    classDef input fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
+    classDef model fill:#dbeafe,stroke:#2563eb,stroke-width:2.5px,color:#0f172a
+    classDef eventNode fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#9a3412
+    classDef presenter fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
+    classDef view fill:#ccfbf1,stroke:#0d9488,stroke-width:2px,color:#0f172a
+    classDef audio fill:#f3e8ff,stroke:#9333ea,stroke-width:2px,color:#0f172a
+    classDef cam fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
 
-    View -.->|"OnDamage / OnHealClicked"| Presenter["HealthPresenter\n(Mediador)"]
-    Presenter -->|"TakeDamage / Heal"| Model
+    subgraph Entradas["Entradas del Jugador"]
+        Keys["Teclado Input System: D (-20) / H (+15)"]:::input
+        Btns["Botones UI: BtnTakeDamage / BtnHeal"]:::input
+    end
 
-    Model -.->|"OnHealthChanged / OnPlayerDied"| Presenter
-    Presenter -->|"RenderHealth / ShowGameOver"| View
+    subgraph Core["Model / Publisher (Obj: Player — 0 referencias a suscriptores)"]
+        Model["PlayerHealth.cs (maxHealth = 100, currentHealth)"]:::model
+        E1["event Action: OnHealthChanged(current, max)"]:::eventNode
+        E2["event Action: OnDamaged(amount)"]:::eventNode
+        E3["event Action: OnHealed(amount)"]:::eventNode
+        E4["event Action: OnPlayerDied()"]:::eventNode
+        Model --- E1
+        Model --- E2
+        Model --- E3
+        Model --- E4
+    end
 
-    Model -.->|"OnDamaged / OnHealed / OnPlayerDied"| Audio["AudioFeedbackObserver"]
-    Model -.->|"OnDamaged / OnPlayerDied"| CamLog["CameraAndLogObserver"]
+    subgraph MVP["Capa Model-View-Presenter"]
+        Presenter["HealthPresenter.cs (Mediador — Obj: UIPresenter)"]:::presenter
+        View["HealthView.cs (Vista Pasiva — Obj: UI Canvas)"]:::view
+    end
+
+    subgraph Observers["Observers Independientes"]
+        Audio["AudioFeedbackObserver.cs (Damage / Heal / Dead SFX)"]:::audio
+        Cam["CameraAndLogObserver.cs (ShakeCamera + Console + Logro x3)"]:::cam
+    end
+
+    Keys -->|"Keyboard.current"| Model
+    Btns -->|"onClick"| View
+    View -.->|"OnDamageButtonClicked / OnHealButtonClicked"| Presenter
+    Presenter -->|"TakeDamage(20) / Heal(15)"| Model
+
+    E1 -.-> Presenter
+    E4 -.-> Presenter
+    Presenter -->|"RenderHealth(cur, max) / ShowGameOver(true)"| View
+
+    E2 -.-> Audio
+    E3 -.-> Audio
+    E4 -.-> Audio
+
+    E2 -.-> Cam
+    E4 -.-> Cam
+```
+
+### Secuencia Reactiva al Recibir Daño (`-20 HP`)
+
+```mermaid
+sequenceDiagram
+    actor User as Jugador
+    participant View as HealthView (UI)
+    participant Pres as HealthPresenter
+    participant Model as PlayerHealth (Model)
+    participant Audio as AudioFeedbackObserver
+    participant Cam as CameraAndLogObserver
+
+    User->>View: Clic en BtnTakeDamage (o tecla D directo al Model)
+    View-->>Pres: OnDamageButtonClicked()
+    Pres->>Model: TakeDamage(20)
+    Note over Model: currentHealth = Max(0, currentHealth - 20)
+    Model-->>Audio: OnDamaged(20) -> PlayOneShot(Damage.mp3)
+    Model-->>Cam: OnDamaged(20) -> ShakeCamera() + Log (+ Logro en golpe #3)
+    Model-->>Pres: OnHealthChanged(current, 100)
+    Pres->>View: RenderHealth(current, 100)
+    opt Si currentHealth == 0
+        Model-->>Pres: OnPlayerDied() -> ShowGameOver(true)
+        Model-->>Audio: OnPlayerDied() -> PlayOneShot(Dead.mp3)
+        Model-->>Cam: OnPlayerDied() -> LogWarning(Muerte)
+    end
 ```
 
 ---
 
 ## Guía Paso a Paso de Implementación
 
-### Paso 1: Configurar escena y UI (`Canvas`, `Slider`, `TMP` y botones)
+### Paso 1: Configuración de la escena, `Canvas`, `Slider`, `TextMeshPro` y botones
 
-1. Crea la escena `PatronObserver.unity` con `Main Camera`, `Directional Light`, un `Plane` y un objeto **`Player`** con un **`AudioSource`** (*Play On Awake* desactivado).
-2. Crea un `Canvas` llamado **`UI`** (con su `EventSystem`) y añade dentro:
+1. Crea la escena `Assets/Scenes/Patron Observer/PatronObserver.unity` con `Main Camera`, `Directional Light`, un `Plane` de referencia visual y un objeto **`Player`** con un **`AudioSource`** (*Play On Awake* desactivado).
+2. Crea un `Canvas` llamado **`UI`** (verificando que exista **`EventSystem`**) y agrega dentro:
    - **`HealthBar` (`Slider`):** Desmarca `Interactable` y elimina `Handle Slide Area`.
-     - En **`Fill Area`**: pon `Left = 0`, `Right = 0`, `Top = 0`, `Bottom = 0`.
-     - En **`Fill`**: pon `Width = 0` para que la barra cubra exactamente de `0%` a `100%` sin márgenes residuales.
+     - En **`Fill Area`**: configura `Left = 0`, `Right = 0`, `Top = 0`, `Bottom = 0`.
+     - En **`Fill`**: configura `Width = 0` para que el relleno cubra exactamente de `0%` a `100%` sin bordes sobrantes.
    - **`HealthText` (`TextMeshProUGUI`):** Texto inicial `100 / 100`.
-   - **`BtnTakeDamage` y `BtnHeal` (`Button - TMP`):** Botones para dañar (`-20`) y curar (`+15`).
-   - **`GameOverPanel` (`Panel` + `TMP`):** Texto `GAME OVER`, **desactivado por defecto**.
-3. Crea tres objetos vacíos en la jerarquía: **`UIPresenter`**, **`AudioObserver`** y **`FeedbackObserver`**.
+   - **`BtnTakeDamage` y `BtnHeal` (`Button - TMP`):** Botones en pantalla para dañar (`-20`) y curar (`+15`).
+   - **`GameOverPanel` (`Panel` + `GameOverText` TMP):** Con texto `GAME OVER`, **desactivado al inicio**.
+3. Crea tres objetos vacíos en la raíz de la jerarquía: **`UIPresenter`**, **`AudioObserver`** y **`FeedbackObserver`**.
 
 ---
 
-### Paso 2: Crear el `Model / Publisher` (`PlayerHealth.cs`)
+### Paso 2: Creación del `Model / Publisher` (`PlayerHealth.cs`)
 
-Gestiona la salud, lee el teclado con el nuevo `Input System` (`Keyboard.current`) y dispara los 4 eventos `Action`.
+Gestiona el estado de salud, lee el teclado mediante el nuevo `Input System` (`Keyboard.current`) y emite los 4 eventos `System.Action`.
 
 <details>
 <summary><b>Ver código de <code>PlayerHealth.cs</code></b></summary>
@@ -100,6 +188,7 @@ public class PlayerHealth : MonoBehaviour
 
     private void Update()
     {
+        // Lectura compatible con el nuevo Input System
         if (Keyboard.current == null) return;
 
         if (Keyboard.current.dKey.wasPressedThisFrame) TakeDamage(20);
@@ -134,10 +223,10 @@ public class PlayerHealth : MonoBehaviour
 
 ---
 
-### Paso 3: Implementar la `View` pasiva (`HealthView.cs`) y el `Presenter` (`HealthPresenter.cs`)
+### Paso 3: Implementación de la `View` pasiva (`HealthView.cs`) y el `Presenter` (`HealthPresenter.cs`)
 
-- **`HealthView.cs`:** Solo dibuja datos (`RenderHealth`, `ShowGameOver`) y reenvía clics (`OnDamageButtonClicked`, `OnHealButtonClicked`).
-- **`HealthPresenter.cs`:** Une `PlayerHealth` y `HealthView` suscribiéndose en `OnEnable` y desuscribiéndose en `OnDisable`.
+- **`HealthView.cs`:** Actualiza `Slider`, `TMP` y `GameOverPanel`, y convierte `onClick` de los botones en eventos `Action`.
+- **`HealthPresenter.cs`:** Conecta `PlayerHealth` con `HealthView` gestionando suscripciones en `OnEnable` y `OnDisable`.
 
 <details>
 <summary><b>Ver código de <code>HealthView.cs</code> y <code>HealthPresenter.cs</code></b></summary>
@@ -183,7 +272,10 @@ public class HealthView : MonoBehaviour
         healthText.text = $"{current} / {max}";
     }
 
-    public void ShowGameOver(bool isVisible) => gameOverPanel.SetActive(isVisible);
+    public void ShowGameOver(bool isVisible)
+    {
+        gameOverPanel.SetActive(isVisible);
+    }
 }
 ```
 
@@ -230,10 +322,10 @@ public class HealthPresenter : MonoBehaviour
 
 ---
 
-### Paso 4: Implementar los `Observers` independientes (`AudioFeedbackObserver.cs` y `CameraAndLogObserver.cs`)
+### Paso 4: Implementación de los `Observers` independientes (`AudioFeedbackObserver.cs` y `CameraAndLogObserver.cs`)
 
-- **`AudioFeedbackObserver.cs`:** Reproduce efectos de sonido con `PlayOneShot` en daño, curación y muerte.
-- **`CameraAndLogObserver.cs`:** Sacude la cámara con una corrutina, registra cada golpe en consola y desbloquea el logro al 3.er impacto.
+- **`AudioFeedbackObserver.cs`:** Reproduce los clips de `Assets/Audio/PatronObserver/` (`Damage.mp3`, `Heal.mp3`, `Dead.mp3`).
+- **`CameraAndLogObserver.cs`:** Ejecuta el *camera shake*, imprime logs por impacto/muerte y notifica el logro al resistir 3 golpes.
 
 <details>
 <summary><b>Ver código de <code>AudioFeedbackObserver.cs</code> y <code>CameraAndLogObserver.cs</code></b></summary>
@@ -347,17 +439,17 @@ public class CameraAndLogObserver : MonoBehaviour
 
 ---
 
-### Paso 5: Conectar referencias en el Inspector y ejecutar
+### Paso 5: Conexión de referencias en el Inspector de Unity y ejecución
 
-| Objeto en Jerarquía | Script | Conexiones en el Inspector |
+| GameObject en Jerarquía | Script Adjunto | Referencias en el Inspector |
 | :--- | :--- | :--- |
-| **`Player`** | `PlayerHealth` | `Max Health = 100` (incluye componente `AudioSource`). |
+| **`Player`** | `PlayerHealth` | `Max Health = 100` (incluye el componente `AudioSource`). |
 | **`UI`** *(Canvas)* | `HealthView` | `HealthBar`, `HealthText`, `GameOverPanel`, `BtnTakeDamage`, `BtnHeal`. |
-| **`UIPresenter`** | `HealthPresenter` | `Model = Player` · `View = UI`. |
+| **`UIPresenter`** | `HealthPresenter` | `Model = Player` (`PlayerHealth`) · `View = UI` (`HealthView`). |
 | **`AudioObserver`** | `AudioFeedbackObserver` | `Player Health = Player` · `Audio Source = Player` · Clips: `Damage.mp3`, `Heal.mp3`, `Dead.mp3`. |
-| **`FeedbackObserver`** | `CameraAndLogObserver` | `Player Health = Player` · `Camera Transform = Main Camera` (`0.15s`, `0.2`). |
+| **`FeedbackObserver`** | `CameraAndLogObserver` | `Player Health = Player` · `Camera Transform = Main Camera` · `Shake = 0.15s / 0.2`. |
 
-Pulsa **Play** en Unity para probar la escena.
+Pulsa **Play** en Unity y verifica que la barra inicia en `100 / 100` con `GameOverPanel` oculto.
 
 ---
 
@@ -365,18 +457,18 @@ Pulsa **Play** en Unity para probar la escena.
 
 ### Controles de Prueba
 
-| Entrada | Acción | Resultado |
+| Entrada | Acción | Efecto Esperado |
 | :--- | :--- | :--- |
-| Tecla **`D`** o **`BtnTakeDamage`** | `-20 HP` | Baja la barra, suena `Damage.mp3`, vibra la cámara y registra el golpe en consola. |
-| Tecla **`H`** o **`BtnHeal`** | `+15 HP` | Sube la barra (hasta `100`, si sigue vivo) y suena `Heal.mp3`. |
-| **3 impactos acumulados** | Logro | Consola muestra `[Logro Desbloqueado] ¡Sobreviviente! Has resistido 3 impactos.` |
-| **Llegar a `0 HP`** | Muerte | Se activa `GameOverPanel`, suena `Dead.mp3` y se bloquean nuevas acciones. |
+| Tecla **`D`** o botón **`BtnTakeDamage`** | `TakeDamage(20)` | Resta `20 HP`, actualiza barra y texto, reproduce `Damage.mp3`, agita la cámara e imprime el golpe en consola. |
+| Tecla **`H`** o botón **`BtnHeal`** | `Heal(15)` | Suma `15 HP` (máximo `100`, si sigue vivo), actualiza la UI y reproduce `Heal.mp3`. |
+| **3 impactos recibidos** | Conteo en `CameraAndLogObserver` | Imprime `[Logro Desbloqueado] ¡Sobreviviente! Has resistido 3 impactos.` |
+| **Llegar a `0 HP`** | `OnPlayerDied` | Muestra `GameOverPanel`, reproduce `Dead.mp3`, imprime muerte en consola y bloquea nuevas curaciones o daños. |
 
 ### Prueba de Desacoplamiento (En Tiempo de Ejecución)
 
-Con el juego en modo **Play**, desactiva uno por uno los objetos suscriptores en la jerarquía y pulsa **`D`** / **`H`**:
+Con la escena en modo **Play**, desactiva en la jerarquía cualquiera de los suscriptores y presiona **`D`** o **`H`**:
 
-1. **Apagar `AudioObserver`:** Se silencian los sonidos, pero UI, cámara y consola siguen funcionando.
-2. **Apagar `FeedbackObserver`:** Se detienen el *camera shake* y los logs, pero la UI sigue respondiendo.
-3. **Apagar `UIPresenter`:** La barra deja de actualizarse, pero `PlayerHealth` sigue procesando daño y curación **sin lanzar ningún `NullReferenceException`**.
-4. **Volver a encenderlos:** `OnEnable()` los reconecta al instante y retoman su función en el siguiente evento.
+1. **Desactivar `AudioObserver`:** Se silencian los sonidos (`OnDisable` ejecuta `-=`), mientras UI, cámara y consola siguen funcionando.
+2. **Desactivar `FeedbackObserver`:** Cesan el *camera shake* y los logs, pero la UI y el audio continúan operando sin errores.
+3. **Desactivar `UIPresenter`:** La interfaz deja de actualizarse, pero `PlayerHealth` sigue procesando daño y curación internamente **sin lanzar ninguna `NullReferenceException`**.
+4. **Reactivar cualquiera de ellos:** `OnEnable()` vuelve a suscribir el componente al instante y retoma su comportamiento en el siguiente evento.
