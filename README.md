@@ -62,28 +62,31 @@ flowchart LR
 
 ---
 
-## Guía Paso a Paso de Implementación
+## Guía Paso a Paso de Implementación (Desde cero hasta la ejecución)
 
 ### Paso 1: Configuración de la escena, `Canvas`, `Slider`, `TextMeshPro` y botones
 
-1. Crea la escena `Assets/Scenes/Patron Observer/PatronObserver.unity` con `Main Camera`, `Directional Light`, un `Plane` de referencia visual y un objeto **`Player`** con un **`AudioSource`** (*Play On Awake* desactivado).
-2. Crea un `Canvas` llamado **`UI`** (verificando que exista **`EventSystem`**) y agrega dentro:
-   - **`HealthBar` (`Slider`):** Desmarca `Interactable` y elimina `Handle Slide Area`.
-     - En **`Fill Area`**: configura `Left = 0`, `Right = 0`, `Top = 0`, `Bottom = 0`.
-     - En **`Fill`**: configura `Width = 0` para que el relleno cubra exactamente de `0%` a `100%` sin bordes sobrantes.
-   - **`HealthText` (`TextMeshProUGUI`):** Texto inicial `100 / 100`.
-   - **`BtnTakeDamage` y `BtnHeal` (`Button - TMP`):** Botones en pantalla para dañar (`-20`) y curar (`+15`).
-   - **`GameOverPanel` (`Panel` + `GameOverText` TMP):** Con texto `GAME OVER`, **desactivado al inicio**.
-3. Crea tres objetos vacíos en la raíz de la jerarquía: **`UIPresenter`**, **`AudioObserver`** y **`FeedbackObserver`**.
+1. Crea una carpeta `Assets/Scenes/Patron Observer/` y guarda dentro la escena **`PatronObserver.unity`** (con `Main Camera`, `Directional Light` y un `Plane` de referencia visual para apreciar el *camera shake*).
+2. Crea un objeto en la jerarquía llamado **`Player`** y agrégale un componente **`AudioSource`** (desmarca *Play On Awake*).
+3. Crea un `Canvas` (`UI -> Canvas`) y renómbralo a **`UI`** (verificando que exista **`EventSystem`**). Agrega dentro los siguientes elementos:
+   - **`HealthBar` (`UI -> Slider`):**
+     - Desmarca **`Interactable`** y elimina el hijo **`Handle Slide Area`**.
+     - En **`Fill Area`** (`RectTransform`): configura `Left = 0`, `Right = 0`, `Top = 0`, `Bottom = 0`.
+     - En **`Fill`** (`RectTransform`): configura `Width = 0` para que la barra llene exactamente de `0%` a `100%` sin márgenes sobrantes.
+   - **`HealthText` (`UI -> Text - TextMeshPro`):** Texto inicial `100 / 100`.
+   - **`BtnTakeDamage` y `BtnHeal` (`UI -> Button - TextMeshPro`):** Botones para aplicar daño (`-20`) y curación (`+15`).
+   - **`GameOverPanel` (`UI -> Panel`):** Con un hijo `GameOverText` (`GAME OVER`). **Déjalo desactivado** en el Inspector al iniciar.
+4. Crea tres objetos vacíos en la raíz de la jerarquía: **`UIPresenter`**, **`AudioObserver`** y **`FeedbackObserver`**, y crea la carpeta `Assets/Scripts/PatronObserver/` donde iremos añadiendo los 5 scripts uno a uno.
 
 ---
 
 ### Paso 2: Creación del `Model / Publisher` (`PlayerHealth.cs`)
 
-Gestiona el estado de salud, lee el teclado mediante el nuevo `Input System` (`Keyboard.current`) y emite los 4 eventos `System.Action`.
+#### Script 1 — `Assets/Scripts/PatronObserver/PlayerHealth.cs`
 
-<details>
-<summary><b>Ver código de <code>PlayerHealth.cs</code></b></summary>
+1. Crea el script `PlayerHealth.cs` y adjúntalo al objeto **`Player`**.
+2. Importa `UnityEngine.InputSystem` para leer las teclas `D` y `H` con `Keyboard.current`.
+3. Declara los 4 eventos públicos con `event Action` e invócalos usando `?.Invoke(...)` para no depender de ningún suscriptor.
 
 ```csharp
 using System;
@@ -140,20 +143,18 @@ public class PlayerHealth : MonoBehaviour
     }
 }
 ```
-</details>
 
 ---
 
 ### Paso 3: Implementación de la `View` pasiva (`HealthView.cs`) y el `Presenter` (`HealthPresenter.cs`)
 
-- **`HealthView.cs`:** Actualiza `Slider`, `TMP` y `GameOverPanel`, y convierte `onClick` de los botones en eventos `Action`.
-- **`HealthPresenter.cs`:** Conecta `PlayerHealth` con `HealthView` gestionando suscripciones en `OnEnable` y `OnDisable`.
+#### 3.1. Script 2 — `Assets/Scripts/PatronObserver/HealthView.cs` (Vista Pasiva)
 
-<details>
-<summary><b>Ver código de <code>HealthView.cs</code> y <code>HealthPresenter.cs</code></b></summary>
+1. Crea el script `HealthView.cs` y adjúntalo al objeto **`UI`** (`Canvas`).
+2. Registra y libera los eventos `onClick` de los botones en `OnEnable` / `OnDisable`, exponiéndolos como `Action` hacia el `Presenter`.
+3. Define `RenderHealth` y `ShowGameOver` únicamente para actualizar los controles visuales, sin cálculos ni reglas de juego.
 
 ```csharp
-// HealthView.cs
 using System;
 using UnityEngine;
 using UnityEngine.UI;
@@ -168,6 +169,7 @@ public class HealthView : MonoBehaviour
     [SerializeField] private Button damageButton;
     [SerializeField] private Button healButton;
 
+    // Eventos que la View expone hacia el Presenter
     public event Action OnDamageButtonClicked;
     public event Action OnHealButtonClicked;
 
@@ -200,8 +202,13 @@ public class HealthView : MonoBehaviour
 }
 ```
 
+#### 3.2. Script 3 — `Assets/Scripts/PatronObserver/HealthPresenter.cs` (Mediador MVP)
+
+1. Crea el script `HealthPresenter.cs` y adjúntalo al objeto **`UIPresenter`**.
+2. En `OnEnable()` suscríbete a los eventos del `Model` (`OnHealthChanged`, `OnPlayerDied`) y de la `View` (`OnDamageButtonClicked`, `OnHealButtonClicked`).
+3. En `OnDisable()` desuscríbete con `-=` de todos ellos para evitar fugas de memoria.
+
 ```csharp
-// HealthPresenter.cs
 using UnityEngine;
 
 public class HealthPresenter : MonoBehaviour
@@ -214,9 +221,11 @@ public class HealthPresenter : MonoBehaviour
     {
         if (model == null || view == null) return;
 
+        // Suscripción al Model (Observer)
         model.OnHealthChanged += HandleModelHealthChanged;
         model.OnPlayerDied += HandleModelPlayerDied;
 
+        // Suscripción a las acciones del usuario en la View
         view.OnDamageButtonClicked += HandleDamageRequested;
         view.OnHealButtonClicked += HandleHealRequested;
     }
@@ -239,20 +248,17 @@ public class HealthPresenter : MonoBehaviour
     private void HandleHealRequested() => model.Heal(15);
 }
 ```
-</details>
 
 ---
 
 ### Paso 4: Implementación de los `Observers` independientes (`AudioFeedbackObserver.cs` y `CameraAndLogObserver.cs`)
 
-- **`AudioFeedbackObserver.cs`:** Reproduce los clips de `Assets/Audio/PatronObserver/` (`Damage.mp3`, `Heal.mp3`, `Dead.mp3`).
-- **`CameraAndLogObserver.cs`:** Ejecuta el *camera shake*, imprime logs por impacto/muerte y notifica el logro al resistir 3 golpes.
+#### 4.1. Script 4 — `Assets/Scripts/PatronObserver/AudioFeedbackObserver.cs`
 
-<details>
-<summary><b>Ver código de <code>AudioFeedbackObserver.cs</code> y <code>CameraAndLogObserver.cs</code></b></summary>
+1. Crea el script `AudioFeedbackObserver.cs` y adjúntalo al objeto **`AudioObserver`**.
+2. Suscríbete a `OnDamaged`, `OnHealed` y `OnPlayerDied` en `OnEnable()` (y desuscríbete en `OnDisable()`) para reproducir cada clip con `AudioSource.PlayOneShot`.
 
 ```csharp
-// AudioFeedbackObserver.cs
 using UnityEngine;
 
 public class AudioFeedbackObserver : MonoBehaviour
@@ -293,8 +299,13 @@ public class AudioFeedbackObserver : MonoBehaviour
 }
 ```
 
+#### 4.2. Script 5 — `Assets/Scripts/PatronObserver/CameraAndLogObserver.cs`
+
+1. Crea el script `CameraAndLogObserver.cs` y adjúntalo al objeto **`FeedbackObserver`**.
+2. Al recibir `OnDamaged`, incrementa `hitsTaken`, imprime el golpe en consola, verifica si se alcanzó el logro de 3 impactos y ejecuta la corrutina `ShakeCamera()`.
+3. Al recibir `OnPlayerDied`, imprime la advertencia de muerte en consola.
+
 ```csharp
-// CameraAndLogObserver.cs
 using System.Collections;
 using UnityEngine;
 
@@ -356,7 +367,6 @@ public class CameraAndLogObserver : MonoBehaviour
     }
 }
 ```
-</details>
 
 ---
 
