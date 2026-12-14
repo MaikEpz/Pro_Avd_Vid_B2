@@ -46,11 +46,17 @@ flowchart LR
     classDef mvp fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
     classDef obs fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
 
-    Model["PlayerHealth (Model)"]:::model
-    Presenter["HealthPresenter (Presenter)"]:::mvp
-    View["HealthView (UI Pasiva)"]:::mvp
-    Audio["AudioFeedbackObserver (Audio)"]:::obs
-    Cam["CameraAndLogObserver (Camara y Logs)"]:::obs
+    Model["PlayerHealth (Model / Publisher)"]:::model
+
+    subgraph GrupoMVP["MVP (UI Bidireccional)"]
+        Presenter["HealthPresenter (Presenter y Observer)"]:::mvp
+        View["HealthView (View Pasiva)"]:::mvp
+    end
+
+    subgraph GrupoObs["Observers Puros (Unidireccionales)"]
+        Audio["AudioFeedbackObserver (Audio)"]:::obs
+        Cam["CameraAndLogObserver (Camara y Logs)"]:::obs
+    end
 
     Model -. "Eventos" .-> Presenter
     Presenter <-->|"UI / Botones"| View
@@ -59,6 +65,17 @@ flowchart LR
     Model -. "Eventos" .-> Audio
     Model -. "Eventos" .-> Cam
 ```
+
+### ¿Cómo conviven el Patrón Observer y MVP en este proyecto?
+
+Ambos patrones trabajan juntos porque resuelven dos problemas distintos dentro de la misma escena:
+
+1. **Observer es el mecanismo de comunicación y MVP es la organización de la UI:** Observer define *cómo* se notifican los cambios sin acoplar clases (`event Action`), mientras que MVP define *cómo* separar la interfaz gráfica de la lógica del jugador.
+2. **`PlayerHealth` cumple un doble rol:** Para el patrón Observer es el **Publisher** que emite los eventos; para MVP es el **Model** que guarda el estado y las reglas de salud.
+3. **`HealthPresenter` es el punto donde ambos patrones se unen:** Frente a `PlayerHealth` funciona como **un Observer más** (se suscribe a `OnHealthChanged` y `OnPlayerDied`), pero además observa los eventos de clic de `HealthView` para enviar comandos (`TakeDamage` y `Heal`) de regreso al `Model`.
+4. **¿Por qué Audio y Cámara son Observers puros y la UI usa MVP?:**
+   - **Audio y Cámara son unidireccionales:** Solo reaccionan cuando la vida cambia y nunca modifican el estado del jugador; un **Observer directo** es suficiente.
+   - **La UI es bidireccional:** Muestra datos en pantalla (`Slider`, `TMP`, `GameOverPanel`) *y además* recibe acciones del usuario (`BtnTakeDamage`, `BtnHeal`). **MVP** (apoyado internamente en eventos Observer) evita meter lógica de juego dentro del `Canvas`.
 
 ---
 
