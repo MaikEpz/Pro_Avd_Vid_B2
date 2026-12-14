@@ -1,411 +1,448 @@
-# Arquitectura Base del Juego — Bloque 2 (Tema 2.1)
+# Sistema de Salud Desacoplado en Unity — Observer Pattern y MVP
 
-Guía técnica paso a paso para aplicar el **Tema 2.1: Arquitectura Base del Juego (Scriptable Objects, Patrones de Diseño y Gestión de Objetos)** sobre este proyecto de Unity (`Unity 6` / `6000.6.6f1`, URP), sentando las bases estructurales y de datos antes de pasar a la lógica multijugador.
+| Campo | Detalle |
+| :--- | :--- |
+| **Proyecto** | `Pro_Avd_Vid-2026-10-18_20-28-33` — Práctica de Patrón Observer y MVP |
+| **Asignatura** | Programación Avanzada de Videojuegos (**RVV505**) |
+| **Bloque Temático** | Bloque 1 — Patrones de Diseño III: **1.4.1 Observer Pattern** y **1.4.2 Model-View-Presenter (MVP)** |
+| **Motor / Entorno** | Unity 6 (`6000.6.6f1`), URP, Unity Input System (`1.20.0`), TextMeshPro |
+| **Escena Principal** | `Assets/Scenes/Patron Observer/PatronObserver.unity` |
+| **Scripts** | `Assets/Scripts/PatronObserver/` |
 
----
+### Descripción de la Escena
 
-## 1. Diagnóstico del Estado Actual
-
-El proyecto cuenta actualmente con dos módulos desarrollados en el Bloque 1:
-
-- **Tarea 3 (`Assets/Scripts/Tarea 3/`) — Combate con arco y VFX:**
-  - `Bow.cs`, `Projectile.cs`
-  - `ProjectilePool.cs`, `ImpactEffectPool.cs`, `BleedingEffectPool.cs`
-  - `ImpactEffect.cs`, `BleedingEffect.cs`
-- **Tarea 4 (`Assets/Scripts/Tarea 4/`) — Salas, Enemigos, Recogibles y GameManager:**
-  - `GameManager.cs`
-  - `Enemy.cs`, `EnemyType.cs`, `EnemyFactory.cs`, `EnemyFactoryEntry.cs`, `EnemyPool.cs`, `EnemySpawner.cs`, `ActiveSpawnRoom.cs`
-  - `Collectible.cs`, `CollectibleType.cs`, `CollectibleFactory.cs`, `CollectibleFactoryEntry.cs`, `CollectiblePool.cs`, `CollectibleSpawner.cs`, `ActiveCollectibleRoom.cs`
-  - Scripts heredados sin pool: `Coin.cs`, `SilverCoin.cs`, `Trophy.cs`
-
-### Problemas arquitectónicos que vamos a resolver
-
-| Área | Situación actual | Problema al escalar / pasar a multijugador |
-| :--- | :--- | :--- |
-| **Datos** | `speed`, `lifeTime`, `shootInterval`, `seconds` y offsets (`0.03f`, `0.15f`) viven en cada `MonoBehaviour` o hardcodeados. `Enemy` no tiene estadísticas (vida, daño, velocidad). | Cada instancia duplica datos en memoria; balancear valores obliga a editar prefabs o código. |
-| **Pools** | 3 pools en Tarea 3 (`ObjectPool<T>` + Singleton) y 2 pools en Tarea 4 (`Queue<T>` manual sin prewarm ni `maxSize`, con `queue.Contains()` en $O(n)$). | Código repetido en 5 clases y comportamiento inconsistente entre pools. |
-| **Factories** | `EnemyFactory` y `CollectibleFactory` usan clases auxiliares `EnemyFactoryEntry` y `CollectibleFactoryEntry` casi idénticas. | Duplicación de código y falta de inyección de estadísticas al instanciar. |
-| **VFX** | `ImpactEffect` y `BleedingEffect` son copias casi exactas que dependen de singletons separados. | Agregar un nuevo efecto requiere duplicar 2 scripts cada vez. |
-| **Acoplamiento** | `Collectible` tiene un `switch` que llama directo a `GameManager.Instance`. `Projectile` llama directo a 3 singletons y no daña a `Enemy`. | Difícil conectar UI, audio, nuevos tipos de ítems o autoridad de servidor. |
-| **Ciclo de vida** | `Coin`, `SilverCoin` y `Trophy` siguen usando `Destroy(gameObject)`. Las salas no se pueden reiniciar ni limpiar. | Generación de basura en memoria (GC spikes) y estado inconsistente al reiniciar partidas. |
-| **Estados** | `GameManager` solo guarda 3 contadores; `Enemy` solo desaparece al tocar `"Player"`. | No hay flujo de partida (`Menu`/`Lobby`/`Playing`/`GameOver`) ni comportamiento de enemigos. |
+La escena **`PatronObserver.unity`** implementa un sistema interactivo de salud de jugador en 3D con retroalimentación audiovisual y de interfaz gráfica completamente desacoplada. El jugador (`Player`) inicia con **100 puntos de vida** y puede recibir daño (`-20 HP`) o curarse (`+15 HP`) tanto mediante teclado como mediante botones en pantalla. Cada cambio de estado notifica de manera reactiva a la barra de vida (`Slider` + `TextMeshPro`), al panel de `Game Over`, a los efectos de sonido (`Damage.mp3`, `Heal.mp3`, `Dead.mp3`), a una sacudida de cámara (*camera shake*) y a un registro en consola con detección de logro al resistir 3 impactos — todo ello sin que la clase de lógica del jugador conozca la existencia de ninguno de estos sistemas.
 
 ---
 
-## 2. Arquitectura Objetivo y Estructura de Carpetas
+## ¿Qué vamos a aprender con este ejercicio?
 
-Para no romper las escenas existentes (`Tarea3.unity` y `Tarea4.unity`) si se conservan como referencia del Bloque 1, se recomienda organizar la nueva arquitectura en carpetas modulares y una escena principal nueva (por ejemplo `Assets/Scenes/Bloque 2/MainGame.unity`):
+En muchos proyectos iniciales de videojuegos es común concentrar toda la lógica en un solo script (por ejemplo, que `PlayerHealth` modifique directamente un `Slider`, reproduzca un `AudioSource`, sacuda la `Camera` y active un `GameOverPanel`). Ese enfoque genera **alto acoplamiento**: si mañana eliminas la UI, cambias el sistema de audio o reutilizas la lógica en otro contexto, el código se rompe.
 
-```text
-Assets/
-├── ScriptableObjects/
-│   ├── Enemies/           # GoblinData.asset, OrcData.asset, SkeletonData.asset, GolemData.asset
-│   ├── Collectibles/      # GoldCoinData.asset, SilverCoinData.asset, TrophyData.asset
-│   ├── Combat/            # StandardBowData.asset, ArrowData.asset
-│   ├── VFX/               # ImpactSurfaceVfxData.asset, BleedingVfxData.asset
-│   ├── Rooms/             # Room1WaveData.asset, Room2WaveData.asset
-│   └── Events/            # OnCollectiblePicked.asset, OnEnemyDied.asset, OnGameStateChanged.asset, OnVfxRequested.asset
-└── Scripts/
-    ├── Core/
-    │   ├── GameManager.cs
-    │   ├── GameState.cs
-    │   ├── IPoolable.cs
-    │   ├── IDamageable.cs
-    │   └── KeyedObjectPool.cs
-    ├── Data/
-    │   ├── EnemyDataSO.cs
-    │   ├── CollectibleDataSO.cs
-    │   ├── WeaponDataSO.cs
-    │   ├── ProjectileDataSO.cs
-    │   ├── VfxDataSO.cs
-    │   └── RoomWaveDataSO.cs
-    ├── Events/
-    │   ├── GameEventChannelSO.cs
-    │   ├── CollectibleEventChannelSO.cs
-    │   ├── EnemyEventChannelSO.cs
-    │   ├── GameStateEventChannelSO.cs
-    │   └── VfxRequestEventChannelSO.cs
-    ├── Combat/
-    │   ├── Bow.cs
-    │   ├── Projectile.cs
-    │   ├── ProjectilePool.cs
-    │   ├── PooledVfx.cs
-    │   └── VfxPool.cs
-    ├── Enemies/
-    │   ├── Enemy.cs
-    │   ├── EnemyType.cs
-    │   ├── EnemyFactory.cs
-    │   ├── EnemyPool.cs
-    │   ├── EnemySpawner.cs
-    │   └── EnemyStateMachine.cs
-    ├── Collectibles/
-    │   ├── Collectible.cs
-    │   ├── CollectibleType.cs
-    │   ├── CollectibleFactory.cs
-    │   ├── CollectiblePool.cs
-    │   └── CollectibleSpawner.cs
-    └── Rooms/
-        └── RoomController.cs
-```
+Con esta práctica aprenderemos a resolver ese problema aplicando dos pilares de la arquitectura de software en Unity:
 
-### Flujo general entre componentes
+1. **Desacoplamiento mediante eventos en C# (`System.Action`):**
+   El emisor de datos (**Publisher**) expone eventos públicos (`OnHealthChanged`, `OnDamaged`, `OnHealed`, `OnPlayerDied`) e invoca notificaciones con el operador condicional nulo (`?.Invoke(...)`). Los sistemas de UI, audio, cámara y logros actúan como **Observers** que reaccionan a dichos eventos sin que el modelo tenga referencias directas hacia ellos.
+2. **Prevención de fugas de memoria con el ciclo de vida (`OnEnable` / `OnDisable`):**
+   Cada suscriptor se conecta a los eventos en `OnEnable()` usando `+=` y se desconecta obligatoriamente en `OnDisable()` usando `-=`. Esta disciplina garantiza que, si un objeto se desactiva o se destruye al cambiar de escena, no queden delegados apuntando a instancias inválidas ni se acumulen referencias en memoria (*memory leaks*).
+3. **Arquitectura Model-View-Presenter (MVP) con Vista Pasiva:**
+   Separamos responsabilidades en tres capas claras:
+   - El **Model** (`PlayerHealth`) gestiona exclusivamente las reglas y el estado de la salud.
+   - La **View** (`HealthView`) es *pasiva*: solo sabe pintar datos en los controles de UI y emitir eventos cuando el usuario hace clic en un botón, sin contener reglas de negocio.
+   - El **Presenter** (`HealthPresenter`) actúa como mediador entre ambos: traduce eventos del `Model` en llamadas de renderizado hacia la `View`, y traduce clics de la `View` en comandos hacia el `Model`.
+4. **Escalabilidad y facilidad de prueba:**
+   Gracias a esta separación, es posible activar, desactivar, reemplazar o añadir nuevos observadores (como partículas, analíticas o sincronización en red) sin modificar una sola línea del código de `PlayerHealth`.
+
+---
+
+## Arquitectura del Sistema
+
+Los scripts ubicados en `Assets/Scripts/PatronObserver/` se organizan en cuatro roles bien definidos:
+
+| Script | Rol Arquitectónico | Responsabilidad Principal | Dependencias |
+| :--- | :--- | :--- | :--- |
+| `PlayerHealth.cs` | **Model / Publisher** | Mantiene `maxHealth` (`100`) y `currentHealth`. Aplica reglas de negocio en `TakeDamage(int)` y `Heal(int)`, lee entradas de prueba (`D` y `H`) con el nuevo `Input System` y dispara los eventos `OnHealthChanged`, `OnDamaged`, `OnHealed` y `OnPlayerDied`. | **Ninguna** sobre UI, Presenter ni Observers. |
+| `HealthView.cs` | **View Pasiva (MVP)** | Controla los componentes visuales (`healthSlider`, `healthText`, `gameOverPanel`, `damageButton`, `healButton`). Expone `OnDamageButtonClicked` y `OnHealButtonClicked`, y ofrece los métodos `RenderHealth(int, int)` y `ShowGameOver(bool)`. | Solo conoce sus componentes de UI (`UnityEngine.UI`, `TMPro`). No conoce ni al `Model` ni al `Presenter`. |
+| `HealthPresenter.cs` | **Presenter (MVP)** | Conecta `PlayerHealth` con `HealthView`. Escucha `OnHealthChanged` y `OnPlayerDied` para actualizar la vista, y escucha `OnDamageButtonClicked` / `OnHealButtonClicked` para ejecutar `TakeDamage(20)` y `Heal(15)` en el modelo. | Conoce a `PlayerHealth` (`model`) y `HealthView` (`view`). |
+| `AudioFeedbackObserver.cs` | **Observer Independiente** | Se suscribe a `OnDamaged`, `OnHealed` y `OnPlayerDied` para reproducir `damageClip`, `healClip` y `deathClip` mediante `AudioSource.PlayOneShot`. | Conoce a `PlayerHealth` y a un `AudioSource`. |
+| `CameraAndLogObserver.cs` | **Observer Independiente** | Se suscribe a `OnDamaged` y `OnPlayerDied` para registrar logs en consola, llevar conteo de golpes (`hitsTaken`), desbloquear un logro al tercer impacto y ejecutar una corrutina de *camera shake* sobre `cameraTransform`. | Conoce a `PlayerHealth` y al `Transform` de la cámara. |
+
+### Diagrama de Flujo de Notificaciones y Dependencias
+
+Las **líneas continuas (`-->`)** representan referencias directas en código/Inspector; las **líneas punteadas (`-.->`)** representan notificaciones emitidas mediante eventos (`System.Action`). Observa que **`PlayerHealth` no tiene ninguna referencia saliente hacia ningún suscriptor**:
 
 ```mermaid
 flowchart LR
-    SO["ScriptableObjects<br/>(EnemyData, CollectibleData,<br/>WeaponData, ProjectileData, VfxData)"]
-    Factory["Factories<br/>(EnemyFactory, CollectibleFactory)"]
-    Pool["Pools Genéricos<br/>(KeyedObjectPool / ObjectPool)"]
-    Entity["Entidades en Escena<br/>(Enemy, Collectible, Projectile, PooledVfx)"]
-    Events["Event Channels SO<br/>(Observer)"]
-    GM["GameManager<br/>(Singleton + State)"]
-    UI["HUD / Audio / Red (Futuro)"]
+    subgraph Input["Entrada de Usuario"]
+        Keys["Teclado: D / H"]
+        Buttons["Botones UI: BtnTakeDamage / BtnHeal"]
+    end
 
-    SO --> Factory
-    SO --> Entity
-    Factory --> Pool
-    Pool --> Entity
-    Entity --> Events
-    Events --> GM
-    Events --> UI
-    Events --> Pool
+    subgraph Core["Model / Publisher"]
+        Model["PlayerHealth.cs\n(Estado y Reglas de Salud)"]
+    end
+
+    subgraph MVP["Capa de Presentacion (MVP)"]
+        Presenter["HealthPresenter.cs\n(Mediador)"]
+        View["HealthView.cs\n(Vista Pasiva: Slider, TMP, GameOver)"]
+    end
+
+    subgraph Observers["Observers Independientes"]
+        Audio["AudioFeedbackObserver.cs\n(Damage / Heal / Dead SFX)"]
+        CamLog["CameraAndLogObserver.cs\n(Camera Shake, Logs y Logro)"]
+    end
+
+    Keys -->|"Keyboard.current"| Model
+    Buttons -->|"onClick"| View
+
+    View -.->|"OnDamageButtonClicked / OnHealButtonClicked"| Presenter
+    Presenter -->|"TakeDamage(20) / Heal(15)"| Model
+
+    Model -.->|"OnHealthChanged / OnPlayerDied"| Presenter
+    Presenter -->|"RenderHealth() / ShowGameOver()"| View
+
+    Model -.->|"OnDamaged / OnHealed / OnPlayerDied"| Audio
+    Model -.->|"OnDamaged / OnPlayerDied"| CamLog
 ```
+
+> **Inversión de dependencias:** Tanto `HealthPresenter` como `AudioFeedbackObserver` y `CameraAndLogObserver` dependen de `PlayerHealth`, pero `PlayerHealth` **desconoce por completo** quién lo escucha. Si no hay suscriptores activos, `?.Invoke(...)` simplemente no ejecuta nada y evita cualquier error en tiempo de ejecución.
 
 ---
 
-## 3. Pilar 1: Scriptable Objects (Desacoplar Datos de la Lógica)
+## Guía Paso a Paso de Implementación (Desde cero hasta la ejecución)
 
-Los **Scriptable Objects** almacenan configuraciones inmutables compartidas por todas las instancias de un mismo tipo. Ningún objeto de escena modifica los valores del `ScriptableObject` en tiempo de ejecución; las instancias solo guardan su **estado mutable** (ej. `currentHealth`, `remainingTime`, `owner`).
+### Paso 1: Configuración de la escena, `Canvas`, `Slider`, `TextMeshPro` y botones
 
-### 3.1. `EnemyDataSO`
-Reemplaza a `EnemyFactoryEntry.cs` y provee estadísticas reales a `Enemy.cs`.
+1. Crea una nueva escena en `Assets/Scenes/Patron Observer/PatronObserver.unity` (con `Main Camera`, `Directional Light` y un `Plane` de referencia visual para apreciar el *camera shake*).
+2. Crea un objeto vacío o primitivo llamado **`Player`** en la jerarquía y agrégale un componente **`AudioSource`** (desactiva *Play On Awake*).
+3. Crea un **`Canvas`** (`UI -> Canvas`) y renómbralo a **`UI`**. Verifica que Unity haya creado automáticamente el objeto **`EventSystem`** (compatible con el nuevo *Input System* mediante `InputSystemUIInputModule`).
+4. Dentro de `UI`, crea la barra de salud (`UI -> Slider`) y renómbrala a **`HealthBar`**:
+   - Desmarca **`Interactable`** en el componente `Slider` para que el jugador no pueda arrastrar la barra manualmente.
+   - Elimina el hijo **`Handle Slide Area`** (no se necesita perilla en una barra de vida).
+   - **Ajuste de márgenes en `Fill Area` y `Fill`** (fundamental para que la barra llegue de forma exacta del `0%` al `100%` sin espacios sobrantes):
+     - Selecciona **`Fill Area`** y en su `RectTransform` configura **`Left = 0`**, **`Right = 0`**, **`Top = 0`** y **`Bottom = 0`**.
+     - Selecciona **`Fill`** (hijo de `Fill Area`), ajusta su **`Width = 0`** (con anclas estiradas `Stretch`) y asigna un color verde o rojo en su componente `Image`.
+     - Opcionalmente cambia el color de **`Background`** a un gris oscuro para mejorar el contraste.
+5. Crea el texto numérico (`UI -> Text - TextMeshPro`) dentro de `UI` y renómbralo a **`HealthText`** (texto inicial sugerido: `100 / 100`).
+6. Crea dos botones (`UI -> Button - TextMeshPro`) dentro de `UI`:
+   - **`BtnTakeDamage`** con texto hijo `Recibir Daño (-20)` (o `Damage`).
+   - **`BtnHeal`** con texto hijo `Curar (+15)` (o `Heal`).
+7. Crea un panel (`UI -> Panel`) dentro de `UI` llamado **`GameOverPanel`**:
+   - Agrega dentro un `TextMeshProUGUI` llamado **`GameOverText`** con el texto `GAME OVER`.
+   - **Desactiva `GameOverPanel`** desde el Inspector para que permanezca oculto al iniciar la escena.
+8. Crea tres objetos vacíos organizadores en la raíz de la jerarquía:
+   - **`UIPresenter`**
+   - **`AudioObserver`**
+   - **`FeedbackObserver`**
 
-- **Campos:**
-  - `EnemyType type`
-  - `string displayName`
-  - `Enemy prefab`
-  - `int maxHealth`
-  - `float moveSpeed`
-  - `float detectionRange`
-  - `float attackRange`
-  - `int damage`
-  - `int scoreReward`
-  - `int initialPoolSize`, `int maxPoolSize`
-- **Assets a crear en Unity (`Create -> Game -> Data -> Enemy Data`):**
-  - `GoblinData.asset` (rápido, poca vida)
-  - `OrcData.asset` (equilibrado)
-  - `SkeletonData.asset` (vida media, rápido)
-  - `GolemData.asset` (lento, mucha vida y daño)
+---
+
+### Paso 2: Creación del `Model / Publisher` (`PlayerHealth.cs`)
+
+Crea el script `Assets/Scripts/PatronObserver/PlayerHealth.cs`. Esta clase importa `UnityEngine.InputSystem` para leer `Keyboard.current` de forma nativa en Unity 6 y expone los 4 eventos públicos de salud:
 
 ```csharp
-[CreateAssetMenu(fileName = "EnemyData", menuName = "Game/Data/Enemy Data")]
-public class EnemyDataSO : ScriptableObject
+using System;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+public class PlayerHealth : MonoBehaviour
 {
-    [Header("Identidad y Prefab")]
-    public EnemyType type;
-    public string displayName;
-    public Enemy prefab;
+    [Header("Configuración")]
+    [SerializeField] private int maxHealth = 100;
+    private int currentHealth;
 
-    [Header("Estadísticas")]
-    [Min(1)] public int maxHealth = 100;
-    [Min(0f)] public float moveSpeed = 3.5f;
-    [Min(0f)] public float detectionRange = 10f;
-    [Min(0f)] public float attackRange = 1.8f;
-    [Min(0)] public int damage = 10;
-    [Min(0)] public int scoreReward = 50;
+    public event Action<int, int> OnHealthChanged;
+    public event Action<int> OnDamaged;
+    public event Action<int> OnHealed;
+    public event Action OnPlayerDied;
 
-    [Header("Object Pool")]
-    [Min(1)] public int initialPoolSize = 5;
-    [Min(1)] public int maxPoolSize = 20;
+    private void Start()
+    {
+        currentHealth = maxHealth;
+        OnHealthChanged?.Invoke(currentHealth, maxHealth);
+    }
+
+    private void Update()
+    {
+        // Lectura compatible con el nuevo Input System
+        if (Keyboard.current == null) return;
+
+        if (Keyboard.current.dKey.wasPressedThisFrame) TakeDamage(20);
+        if (Keyboard.current.hKey.wasPressedThisFrame) Heal(15);
+    }
+
+    public void TakeDamage(int amount)
+    {
+        if (currentHealth <= 0) return;
+
+        currentHealth = Mathf.Max(0, currentHealth - amount);
+        OnDamaged?.Invoke(amount);
+        OnHealthChanged?.Invoke(currentHealth, maxHealth);
+
+        if (currentHealth == 0)
+        {
+            OnPlayerDied?.Invoke();
+        }
+    }
+
+    public void Heal(int amount)
+    {
+        if (currentHealth <= 0) return;
+
+        currentHealth = Mathf.Min(maxHealth, currentHealth + amount);
+        OnHealed?.Invoke(amount);
+        OnHealthChanged?.Invoke(currentHealth, maxHealth);
+    }
 }
 ```
 
-### 3.2. `CollectibleDataSO`
-Reemplaza a `CollectibleFactoryEntry.cs` y elimina el `switch (collectibleType)` de `Collectible.cs`.
-
-- **Campos:**
-  - `CollectibleType type`
-  - `string displayName`
-  - `Collectible prefab`
-  - `int scoreValue` (ej. Plata = 10, Oro = 50, Trofeo = 200)
-  - `VfxDataSO pickupVfx` *(opcional)*
-  - `AudioClip pickupSfx` *(opcional)*
-  - `int initialPoolSize`, `int maxPoolSize`
-- **Assets a crear:** `GoldCoinData.asset`, `SilverCoinData.asset`, `TrophyData.asset`.
-
-### 3.3. `VfxDataSO`
-Unifica `ImpactEffect` y `BleedingEffect` en un solo tipo de recurso configurable por datos.
-
-- **Campos:**
-  - `VfxType type` (`ImpactSurface`, `Bleeding`, etc.)
-  - `PooledVfx prefab`
-  - `float minDuration` (los actuales `seconds = 0.5f`)
-  - `float normalOffset` (los actuales `0.03f` para superficie y `0.15f` para sangre)
-  - `int initialPoolSize`, `int maxPoolSize`
-- **Assets a crear:** `ImpactSurfaceVfxData.asset`, `BleedingVfxData.asset`.
-
-### 3.4. `ProjectileDataSO` y `WeaponDataSO`
-Separan la configuración del arma y del proyectil de `Bow.cs` y `Projectile.cs`.
-
-- **`ProjectileDataSO`:**
-  - `Projectile prefab`
-  - `float speed` (`15f`)
-  - `float lifeTime` (`3f`)
-  - `int damage` (`25`)
-  - `VfxDataSO surfaceImpactVfx`
-  - `VfxDataSO enemyImpactVfx`
-  - `int initialPoolSize`, `int maxPoolSize`
-- **`WeaponDataSO`:**
-  - `string weaponName`
-  - `float shootInterval` (`0.1f`)
-  - `ProjectileDataSO projectileData`
-  - `float damageMultiplier` (`1f`)
-- **Assets a crear:** `ArrowData.asset`, `StandardBowData.asset`.
-
-### 3.5. `RoomWaveDataSO` *(Opcional pero recomendado)*
-Define qué enemigos y qué recogibles genera una sala sin tener que configurar múltiples `Spawner` independientes por tipo.
-
-- **Campos:**
-  - Lista de entradas `(EnemyDataSO enemyData, int count)`
-  - Lista de entradas `(CollectibleDataSO collectibleData, int count)`
+**Aspectos clave del diseño:**
+- En `Start()` se emite `OnHealthChanged` para sincronizar el estado inicial de la UI (`100 / 100`) una vez que todos los suscriptores ya ejecutaron su `OnEnable()`.
+- `Mathf.Max(0, ...)` y `Mathf.Min(maxHealth, ...)` mantienen la salud acotada entre `0` y `maxHealth`.
+- Cuando `currentHealth <= 0`, tanto `TakeDamage` como `Heal` retornan de inmediato, impidiendo curar o dañar a un jugador ya derrotado.
 
 ---
 
-## 4. Pilar 2: Patrones de Diseño
+### Paso 3: Implementación de la `View` pasiva (`HealthView.cs`) y el `Presenter` (`HealthPresenter.cs`)
 
-### 4.1. Interfaces Base (`IPoolable` e `IDamageable`)
-Antes de refactorizar los pools y el combate, define dos contratos simples:
+#### 3.1. Vista Pasiva — `Assets/Scripts/PatronObserver/HealthView.cs`
+
+Se encarga únicamente de actualizar los elementos visuales y reenviar los clics de botones como eventos C# limpios:
 
 ```csharp
-public interface IPoolable
-{
-    void OnSpawned();
-    void OnDespawned();
-}
+using System;
+using UnityEngine;
+using UnityEngine.UI;
+using TMPro;
 
-public interface IDamageable
+public class HealthView : MonoBehaviour
 {
-    bool IsAlive { get; }
-    void TakeDamage(int amount, Transform attacker);
+    [Header("Elementos Visuales")]
+    [SerializeField] private Slider healthSlider;
+    [SerializeField] private TextMeshProUGUI healthText;
+    [SerializeField] private GameObject gameOverPanel;
+    [SerializeField] private Button damageButton;
+    [SerializeField] private Button healButton;
+
+    // Eventos que la View expone hacia el Presenter
+    public event Action OnDamageButtonClicked;
+    public event Action OnHealButtonClicked;
+
+    private void OnEnable()
+    {
+        damageButton.onClick.AddListener(HandleDamageClick);
+        healButton.onClick.AddListener(HandleHealClick);
+    }
+
+    private void OnDisable()
+    {
+        damageButton.onClick.RemoveListener(HandleDamageClick);
+        healButton.onClick.RemoveListener(HandleHealClick);
+    }
+
+    private void HandleDamageClick() => OnDamageButtonClicked?.Invoke();
+    private void HandleHealClick() => OnHealButtonClicked?.Invoke();
+
+    public void RenderHealth(int current, int max)
+    {
+        healthSlider.maxValue = max;
+        healthSlider.value = current;
+        healthText.text = $"{current} / {max}";
+    }
+
+    public void ShowGameOver(bool isVisible)
+    {
+        gameOverPanel.SetActive(isVisible);
+    }
 }
 ```
 
-- **`Enemy`** implementa `IPoolable` e `IDamageable`.
-- **`Collectible`**, **`Projectile`** y **`PooledVfx`** implementan `IPoolable`.
-- Así `Projectile` deja de depender de `CompareTag("Enemy")` para aplicar daño: comprueba `other.TryGetComponent<IDamageable>(out var target)` (o en el padre) y llama a `target.TakeDamage(data.damage, owner)`.
+#### 3.2. Mediador — `Assets/Scripts/PatronObserver/HealthPresenter.cs`
 
-### 4.2. Object Pool Genérico + Factory (Unificando Tarea 3 y Tarea 4)
-En lugar de mantener 5 implementaciones distintas de pools:
-
-1. **Crea `KeyedObjectPool<TKey, TItem>`** (donde `TItem : Component, IPoolable`) basado en `UnityEngine.Pool.ObjectPool<TItem>`:
-   - Administra un `Dictionary<TKey, ObjectPool<TItem>>`.
-   - Expone `RegisterPool(TKey key, Func<TItem> createFunc, int initialSize, int maxSize)` con **prewarm automático**.
-   - Expone `Get(TKey key)` (invoca `item.OnSpawned()`) y `Release(TKey key, TItem item)` (invoca `item.OnDespawned()`).
-   - Incluye `ClearAll()` para liberar todo limpiamente en `OnDestroy()`.
-   - Usa `collectionCheck: true` de Unity para detectar dobles devoluciones en desarrollo sin usar `queue.Contains()` ($O(n)$).
-2. **Actualiza `EnemyFactory` y `CollectibleFactory`:**
-   - Reciben `List<EnemyDataSO>` / `List<CollectibleDataSO>` en el Inspector.
-   - Eliminan `EnemyFactoryEntry.cs` y `CollectibleFactoryEntry.cs`.
-   - Validan duplicados y prefabs en `Awake()`, y exponen acceso a la metadata (`EnemyDataSO`, `CollectibleDataSO`) para que el Pool haga el prewarm con `initialPoolSize` y `maxPoolSize`.
-3. **Unifica `ImpactEffectPool` y `BleedingEffectPool` en `VfxPool`:**
-   - Usa `KeyedObjectPool<VfxType, PooledVfx>` alimentado con `List<VfxDataSO>`.
-   - `ImpactEffect.cs` y `BleedingEffect.cs` se reemplazan por un único `PooledVfx.cs` que recibe su `VfxDataSO` y un callback `Action<PooledVfx>` (o referencia al pool) para devolverse al terminar sus partículas.
-
-### 4.3. Observer (Canales de Eventos con Scriptable Objects)
-Desacopla totalmente emisores y receptores mediante `ScriptableObject` de eventos (Event Channels):
+Enlaza `PlayerHealth` (`model`) y `HealthView` (`view`) respetando el ciclo de vida `OnEnable` / `OnDisable`:
 
 ```csharp
-public abstract class GameEventChannelSO<T> : ScriptableObject
+using UnityEngine;
+
+public class HealthPresenter : MonoBehaviour
 {
-    public event Action<T> OnEventRaised;
-    public void Raise(T value) => OnEventRaised?.Invoke(value);
+    [Header("Referencias MVP")]
+    [SerializeField] private PlayerHealth model;
+    [SerializeField] private HealthView view;
+
+    private void OnEnable()
+    {
+        if (model == null || view == null) return;
+
+        // Suscripción al Model (Observer)
+        model.OnHealthChanged += HandleModelHealthChanged;
+        model.OnPlayerDied += HandleModelPlayerDied;
+
+        // Suscripción a las acciones del usuario en la View
+        view.OnDamageButtonClicked += HandleDamageRequested;
+        view.OnHealButtonClicked += HandleHealRequested;
+    }
+
+    private void OnDisable()
+    {
+        if (model == null || view == null) return;
+
+        model.OnHealthChanged -= HandleModelHealthChanged;
+        model.OnPlayerDied -= HandleModelPlayerDied;
+
+        view.OnDamageButtonClicked -= HandleDamageRequested;
+        view.OnHealButtonClicked -= HandleHealRequested;
+    }
+
+    private void HandleModelHealthChanged(int current, int max) => view.RenderHealth(current, max);
+    private void HandleModelPlayerDied() => view.ShowGameOver(true);
+
+    private void HandleDamageRequested() => model.TakeDamage(20);
+    private void HandleHealRequested() => model.Heal(15);
 }
 ```
 
-Canales concretos a crear:
-1. **`CollectibleEventChannelSO` (`CollectibleDataSO`):**
-   - **Emite:** `Collectible` al ser recogido por el jugador.
-   - **Escuchan:** `GameManager` (incrementa contador y puntaje según `data.type` y `data.scoreValue`), futuro HUD (actualiza texto en pantalla), futuro AudioManager.
-2. **`EnemyEventChannelSO` (`EnemyDataSO`):**
-   - **Emite:** `Enemy` al morir (`currentHealth <= 0`).
-   - **Escuchan:** `GameManager` (suma `data.scoreReward` y lleva conteo de enemigos derrotados), `RoomController` (verifica si la sala fue limpiada).
-3. **`VfxRequestEventChannelSO` (`VfxRequest` struct con `VfxDataSO`, `Vector3 position`, `Quaternion rotation`):**
-   - **Emite:** `Projectile` al impactar superficie o enemigo (y `Collectible` al recogerse).
-   - **Escucha:** `VfxPool`, que obtiene el VFX correspondiente y lo reproduce. Así `Projectile` **no necesita conocer ningún pool de efectos**.
-4. **`GameStateEventChannelSO` (`GameState`):**
-   - **Emite:** `GameManager` cuando cambia el estado del juego.
-   - **Escuchan:** `Bow` (habilita/deshabilita disparo), `Enemy` (pausa IA), UI (muestra/oculta paneles).
-
-> **Regla crítica de Observer:** Todo componente que se suscriba en `OnEnable()` **debe** desuscribirse en `OnDisable()` para evitar referencias fantasma y errores tras recargar escenas.
-
-### 4.4. State (Máquina de Estados)
-
-#### A. Estados globales en `GameManager`
-Define el enum `GameState`:
-- `MainMenu`: Juego sin iniciar.
-- `Lobby`: Sala de espera (base directa para multijugador).
-- `Playing`: Combate, movimiento y spawners activos.
-- `Paused`: Juego pausado (`Time.timeScale = 0` en singleplayer; menú en multiplayer).
-- `Victory` / `GameOver`: Fin de partida con opción de reinicio limpio.
-
-`GameManager` centraliza la transición mediante `ChangeState(GameState newState)`, evita transiciones duplicadas y notifica vía `GameStateEventChannelSO`.
-
-#### B. Estados locales en `Enemy`
-Añade una máquina de estados sencilla (`EnemyStateMachine` o enum + lógica modular por estado):
-- **`Idle`**: Espera hasta que un jugador entre en `data.detectionRange`.
-- **`Chase`**: Se mueve hacia el jugador objetivo usando `data.moveSpeed`.
-- **`Attack`**: Cuando está dentro de `data.attackRange`, aplica `data.damage` con cooldown.
-- **`Dead`**: Desactiva collider, dispara `OnEnemyDied`, y se devuelve al `EnemyPool`.
-
-Al reciclar el enemigo desde el pool, `OnSpawned()` siempre lo devuelve al estado `Idle` con `currentHealth = data.maxHealth`.
-
-### 4.5. Singleton (Uso controlado)
-- **Mantener Singleton solo en:** `GameManager` (coordinador global de estado y puntuación).
-- **Eliminar Singleton de:** `ProjectilePool`, `ImpactEffectPool` y `BleedingEffectPool`.
-- **Usar Inyección de Dependencias por Inspector** (referencias `[SerializeField]`):
-  - `Bow` recibe `WeaponDataSO` y `ProjectilePool`.
-  - `EnemySpawner` recibe `EnemyPool`.
-  - `CollectibleSpawner` recibe `CollectiblePool`.
-  - `VfxPool` se conecta por `VfxRequestEventChannelSO` (ni siquiera requiere referencia directa desde `Projectile`).
-
 ---
 
-## 5. Pilar 3: Gestión de Objetos (Ciclo de Vida Completo)
+### Paso 4: Implementación de los `Observers` independientes
 
-Cada objeto reutilizable debe cumplir estrictamente las 5 fases del ciclo de vida para mantener FPS estables y cero picos de Garbage Collector durante el gameplay:
+#### 4.1. Retroalimentación de Audio — `Assets/Scripts/PatronObserver/AudioFeedbackObserver.cs`
 
-```mermaid
-stateDiagram-v2
-    [*] --> Prewarm: Awake() - Instantiate desactivado
-    Prewarm --> EnPool: Release inicial
-    EnPool --> Activo: Get() -> Initialize() + OnSpawned()
-    Activo --> Limpieza: Fin de vida / Muerte / Recogida
-    Limpieza --> EnPool: OnDespawned() -> Reset + SetActive(false)
-    EnPool --> Destruido: OnDestroy() escena -> pool.Clear()
-    Destruido --> [*]
+Escucha daño, curación y muerte para reproducir los clips almacenados en `Assets/Audio/PatronObserver/` (`Damage.mp3`, `Heal.mp3`, `Dead.mp3`):
+
+```csharp
+using UnityEngine;
+
+public class AudioFeedbackObserver : MonoBehaviour
+{
+    [SerializeField] private PlayerHealth playerHealth;
+    [SerializeField] private AudioSource audioSource;
+
+    [Header("Clips de Audio")]
+    [SerializeField] private AudioClip damageClip;
+    [SerializeField] private AudioClip healClip;
+    [SerializeField] private AudioClip deathClip;
+
+    private void OnEnable()
+    {
+        if (playerHealth == null) return;
+        playerHealth.OnDamaged += PlayDamageSound;
+        playerHealth.OnHealed += PlayHealSound;
+        playerHealth.OnPlayerDied += PlayDeathSound;
+    }
+
+    private void OnDisable()
+    {
+        if (playerHealth == null) return;
+        playerHealth.OnDamaged -= PlayDamageSound;
+        playerHealth.OnHealed -= PlayHealSound;
+        playerHealth.OnPlayerDied -= PlayDeathSound;
+    }
+
+    private void PlayDamageSound(int amount) => PlayClip(damageClip);
+    private void PlayHealSound(int amount) => PlayClip(healClip);
+    private void PlayDeathSound() => PlayClip(deathClip);
+
+    private void PlayClip(AudioClip clip)
+    {
+        if (clip != null && audioSource != null)
+            audioSource.PlayOneShot(clip);
+    }
+}
 ```
 
-### Checklist de limpieza y ciclo de vida en este proyecto
+#### 4.2. Cámara, Logs y Logros — `Assets/Scripts/PatronObserver/CameraAndLogObserver.cs`
 
-1. **Eliminar los `Destroy(gameObject)` durante la partida:**
-   - Retirar `Coin.cs`, `SilverCoin.cs` y `Trophy.cs` y asegurar que todos los prefabs (`MonedaOro`, `MonedaPlata`, `Trofeo`, `Recogible*`) usen únicamente `Collectible.cs` gestionado por `CollectiblePool`.
-2. **Prewarm al inicio de escena:**
-   - Todos los pools (`ProjectilePool`, `VfxPool`, `EnemyPool`, `CollectiblePool`) crean sus instancias iniciales (`initialPoolSize`) en `Awake()` desactivadas y organizadas bajo contenedores hijos del pool.
-3. **Reset determinista en `OnSpawned()` y `OnDespawned()`:**
-   - **`Projectile`:**
-     - Resetear `remainingTime = data.lifeTime`, `flying = true`, `owner = shooter`.
-     - Resetear físicas del `Rigidbody`: `body.linearVelocity = Vector3.zero` y `body.angularVelocity = Vector3.zero` (API de Unity 6).
-     - En `OnDespawned()`: `flying = false`, `owner = null`.
-   - **`Enemy`:**
-     - En `OnSpawned()`: `currentHealth = data.maxHealth`, `isAlive = true`, habilitar `Collider`, estado inicial `Idle`, limpiar objetivo actual.
-     - En `OnDespawned()`: detener corrutinas (`StopAllCoroutines()`), desactivar `Collider`, limpiar referencias de objetivo.
-   - **`PooledVfx`:**
-     - En `OnSpawned()`: `StopAllCoroutines()`, limpiar y reproducir todos los `ParticleSystem` con `ParticleSystemStopBehavior.StopEmittingAndClear`.
-     - En `OnDespawned()`: `StopAllCoroutines()`, detener y limpiar partículas para no dejar residuos visuales al reutilizarse.
-   - **`Collectible`:**
-     - Usar un flag booleano `isCollected` (reset en `OnSpawned()`) para impedir doble recogida en el mismo frame antes de volver al pool.
-4. **Control de devolución segura (sin doble `Release`):**
-   - Cada entidad guarda un booleano `isInPool` (o usa `UnityEngine.Pool.ObjectPool<T>` con `collectionCheck: true`) para garantizar que nunca se devuelva dos veces al pool (por ejemplo, si una flecha choca con dos colliders en el mismo `FixedUpdate`).
-5. **Unificar y hacer reiniciables las Salas (`RoomController`):**
-   - Fusionar `ActiveSpawnRoom.cs` y `ActiveCollectibleRoom.cs` en `RoomController.cs`.
-   - Guardar referencia a los enemigos y recogibles activos generados por la sala para poder llamar a `ResetRoom()` al reiniciar la partida (devolviendo todos los objetos vivos a sus pools y poniendo `active = false`).
-6. **Destrucción controlada al salir de escena:**
-   - En `OnDestroy()` de cada pool: llamar a `ClearAll()` para destruir las instancias retenidas.
-   - En `OnDisable()` de cada listener: desuscribirse de todos los `EventChannelSO`.
+Escucha los impactos y la muerte del jugador para agitar la cámara mediante una corrutina, imprimir eventos en la consola y disparar un logro al recibir el tercer golpe:
 
----
+```csharp
+using System.Collections;
+using UnityEngine;
 
-## 6. Cómo Esto Prepara el Proyecto para Multijugador
+public class CameraAndLogObserver : MonoBehaviour
+{
+    [SerializeField] private PlayerHealth playerHealth;
+    [SerializeField] private Transform cameraTransform;
+    [SerializeField] private float shakeDuration = 0.15f;
+    [SerializeField] private float shakeMagnitude = 0.2f;
 
-Este bloque se construye antes de red por tres razones concretas que ya quedan resueltas con la arquitectura anterior:
+    private int hitsTaken = 0;
 
-1. **Separación de datos estáticos vs. estado sincronizado:**
-   - Nunca se serializa ni se envía un `ScriptableObject` por la red. El servidor solo envía el identificador (`EnemyType`, `CollectibleType`, `VfxType`) y cada cliente lee su `ScriptableObject` local (vida máxima, velocidad, prefab, partículas).
-2. **Spawning y pooling compatibles con red:**
-   - Al centralizar toda creación en `Factory` + `Pool`, integrar después **Netcode for GameObjects** (por ejemplo mediante `INetworkPrefabInstanceHandler`) solo requiere conectar el handler de red al pool existente, sin reescribir `Bow`, `Enemy` ni `Collectible`.
-3. **Soporte para múltiples jugadores:**
-   - Al dejar de depender de un único `"Player"` hardcodeado y usar interfaces (`IDamageable`), eventos (`EventChannelSO`) y un identificador de atacante/dueño (`owner` / futuro `clientId`), el sistema de disparos, puntuación y salas podrá distinguir qué jugador disparó o recogió cada objeto.
+    private void OnEnable()
+    {
+        if (playerHealth == null) return;
+        playerHealth.OnDamaged += HandleDamage;
+        playerHealth.OnPlayerDied += HandleDeath;
+    }
 
----
+    private void OnDisable()
+    {
+        if (playerHealth == null) return;
+        playerHealth.OnDamaged -= HandleDamage;
+        playerHealth.OnPlayerDied -= HandleDeath;
+    }
 
-## 7. Plan de Implementación Paso a Paso (Checklist)
+    private void HandleDamage(int amount)
+    {
+        hitsTaken++;
+        Debug.Log($"[Observer Log] Golpe #{hitsTaken} recibido (-{amount} HP).");
 
-Sigue este orden para migrar de forma incremental y probar cada bloque sin romper el proyecto:
+        if (hitsTaken == 3)
+            Debug.Log("[Logro Desbloqueado] ¡Sobreviviente! Has resistido 3 impactos.");
 
-- [ ] **Paso 1 — Base de interfaces y eventos:**
-  - Crear `IPoolable.cs`, `IDamageable.cs`, `GameState.cs` y `GameEventChannelSO.cs` junto a los 4 canales concretos (`CollectibleEventChannelSO`, `EnemyEventChannelSO`, `VfxRequestEventChannelSO`, `GameStateEventChannelSO`).
-  - Crear los `.asset` de los canales en `Assets/ScriptableObjects/Events/`.
-- [ ] **Paso 2 — Scriptable Objects de datos:**
-  - Crear `EnemyDataSO`, `CollectibleDataSO`, `WeaponDataSO`, `ProjectileDataSO`, `VfxDataSO` (y opcionalmente `RoomWaveDataSO`).
-  - Crear los `.asset` de todos los enemigos, recogibles, arco, flecha y VFX, y asignarles sus prefabs y valores.
-- [ ] **Paso 3 — Pool genérico y unificación de VFX:**
-  - Implementar `KeyedObjectPool<TKey, TItem>`.
-  - Crear `PooledVfx.cs` y `VfxPool.cs` suscrito a `VfxRequestEventChannelSO`.
-  - Actualizar `ImpactEffectPrefab` y `BleedingEffectPrefab` para usar `PooledVfx`.
-- [ ] **Paso 4 — Refactorización de Combate (`Bow` + `Projectile`):**
-  - Migrar `Projectile.cs` y `ProjectilePool.cs` para usar `ProjectileDataSO`, `IPoolable`, `IDamageable`, reset de `Rigidbody` y disparo de `VfxRequestEventChannelSO`.
-  - Migrar `Bow.cs` para usar `WeaponDataSO`, referencia inyectada a `ProjectilePool` y validar que `GameManager` esté en `GameState.Playing`.
-- [ ] **Paso 5 — Refactorización de Enemigos:**
-  - Actualizar `EnemyFactory.cs` y `EnemyPool.cs` para consumir `List<EnemyDataSO>` y `KeyedObjectPool<EnemyType, Enemy>`.
-  - Actualizar `Enemy.cs` implementando `IPoolable` e `IDamageable`, añadiendo vida (`currentHealth`), FSM básica (`Idle`/`Chase`/`Attack`/`Dead`) y emisión de `EnemyEventChannelSO`.
-  - Verificar que las flechas del arco ahora dañan y derrotan a los enemigos devolviéndolos al pool.
-- [ ] **Paso 6 — Refactorización de Recogibles:**
-  - Actualizar `CollectibleFactory.cs` y `CollectiblePool.cs` para consumir `List<CollectibleDataSO>` y `KeyedObjectPool<CollectibleType, Collectible>`.
-  - Actualizar `Collectible.cs` para eliminar el `switch` y emitir `CollectibleEventChannelSO`.
-  - Reemplazar cualquier uso restante de `Coin.cs`, `SilverCoin.cs` y `Trophy.cs` por `Collectible.cs`.
-- [ ] **Paso 7 — `GameManager` con State + Observer y `RoomController`:**
-  - Actualizar `GameManager.cs` para escuchar `CollectibleEventChannelSO` y `EnemyEventChannelSO`, gestionar `GameState` y emitir `GameStateEventChannelSO`.
-  - Unificar `ActiveSpawnRoom` y `ActiveCollectibleRoom` en `RoomController.cs` con método `ResetRoom()`.
-- [ ] **Paso 8 — Escena integrada y verificación:**
-  - Armar la escena integrada (`MainGame.unity`) conectando combate + salas + enemigos + recogibles + `GameManager`.
+        if (cameraTransform != null)
+            StartCoroutine(ShakeCamera());
+    }
+
+    private void HandleDeath()
+    {
+        Debug.LogWarning("[Observer Log] El jugador ha muerto.");
+    }
+
+    private IEnumerator ShakeCamera()
+    {
+        Vector3 originalPos = cameraTransform.localPosition;
+        float elapsed = 0f;
+
+        while (elapsed < shakeDuration)
+        {
+            float x = Random.Range(-1f, 1f) * shakeMagnitude;
+            float y = Random.Range(-1f, 1f) * shakeMagnitude;
+            cameraTransform.localPosition = originalPos + new Vector3(x, y, 0);
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+
+        cameraTransform.localPosition = originalPos;
+    }
+}
+```
 
 ---
 
-## 8. Criterios de Verificación (Antes de Pasar a Multijugador)
+### Paso 5: Conexión de referencias en el Inspector de Unity y ejecución
 
-Al terminar la implementación, valida lo siguiente en el Editor de Unity:
+Asigna cada script a su objeto correspondiente en la escena `PatronObserver.unity` y conecta los campos serializados de la siguiente manera:
 
-1. **Cero `Instantiate` / `Destroy` en gameplay:** Abrir el **Unity Profiler** (CPU / Memory -> GC Alloc), disparar múltiples flechas, derrotar enemigos y recoger monedas; confirmar que todos los objetos se activan/desactivan desde sus pools sin destruirse.
-2. **Desacoplamiento de datos:** Cambiar `maxHealth` en `GoblinData.asset` o `speed` en `ArrowData.asset` desde el Inspector y verificar que el comportamiento cambia sin tocar ningún script ni prefab.
-3. **Combate completo integrado:** Disparar a un enemigo genera el VFX de sangre en el punto de impacto, descuenta vida según `ArrowData.damage`, y al llegar a `0` el enemigo dispara el evento de muerte, suma puntos en `GameManager` y vuelve al pool.
-4. **Reutilización limpia:** Al volver a generar un enemigo o proyectil reutilizado del pool, entra con vida completa, estado `Idle`, posición/rotación correcta y sin velocidades residuales ni efectos atascados.
-5. **Reinicio sin fugas:** Reiniciar la sala o recargar la escena no produce `MissingReferenceException` ni eventos duplicados (verificando correcta desuscripción en `OnDisable` y limpieza en `OnDestroy`).
+| GameObject en Jerarquía | Script Adjunto | Referencias a Asignar en el Inspector |
+| :--- | :--- | :--- |
+| **`Player`** | `PlayerHealth` | `Max Health` = `100` (también tiene el `AudioSource`). |
+| **`UI`** *(Canvas)* | `HealthView` | `Health Slider` = `HealthBar`<br>`Health Text` = `HealthText`<br>`Game Over Panel` = `GameOverPanel`<br>`Damage Button` = `BtnTakeDamage`<br>`Heal Button` = `BtnHeal` |
+| **`UIPresenter`** | `HealthPresenter` | `Model` = `Player` (`PlayerHealth`)<br>`View` = `UI` (`HealthView`) |
+| **`AudioObserver`** | `AudioFeedbackObserver` | `Player Health` = `Player`<br>`Audio Source` = `Player` (`AudioSource`)<br>`Damage Clip` = `Assets/Audio/PatronObserver/Damage.mp3`<br>`Heal Clip` = `Assets/Audio/PatronObserver/Heal.mp3`<br>`Death Clip` = `Assets/Audio/PatronObserver/Dead.mp3` |
+| **`FeedbackObserver`** | `CameraAndLogObserver` | `Player Health` = `Player`<br>`Camera Transform` = `Main Camera`<br>`Shake Duration` = `0.15`<br>`Shake Magnitude` = `0.2` |
+
+Finalmente, pulsa **Play** en Unity y verifica que:
+1. La barra de salud arranca llena en `100 / 100` y `GameOverPanel` permanece oculto.
+2. Cada interacción actualiza la UI, reproduce el sonido correspondiente, agita la cámara al recibir daño e imprime el log en la ventana **Console**.
+
+---
+
+## Controles y Pruebas de Verificación
+
+### Controles de Prueba
+
+| Entrada | Acción | Efecto Esperado |
+| :--- | :--- | :--- |
+| Tecla **`D`** o botón **`BtnTakeDamage`** | `TakeDamage(20)` | Resta `20 HP` (mínimo `0`), actualiza `HealthBar` y `HealthText`, reproduce `Damage.mp3`, ejecuta *camera shake* y registra `[Observer Log] Golpe #N recibido (-20 HP).` |
+| Tecla **`H`** o botón **`BtnHeal`** | `Heal(15)` | Suma `15 HP` (máximo `100`, solo si el jugador sigue vivo), actualiza `HealthBar` y `HealthText`, y reproduce `Heal.mp3`. |
+| **3 impactos recibidos** | Conteo en `CameraAndLogObserver` | Imprime en consola: `[Logro Desbloqueado] ¡Sobreviviente! Has resistido 3 impactos.` |
+| **Llegar a `0 HP`** *(5 golpes sin curar)* | `OnPlayerDied` | Muestra `GameOverPanel`, reproduce `Dead.mp3`, registra `[Observer Log] El jugador ha muerto.` y bloquea futuras curaciones o daños. |
+
+### Prueba de Desacoplamiento (Verificación de Observer y MVP)
+
+Esta prueba demuestra en tiempo real que el `Model` (`PlayerHealth`) no depende de ninguno de sus suscriptores y que la gestión de `OnEnable` / `OnDisable` funciona correctamente:
+
+1. **Inicia el modo Play** en `PatronObserver.unity` y presiona **`D`** una vez para comprobar que UI, audio, cámara y consola responden normalmente.
+2. **Desactiva `AudioObserver`** desde su casilla en el Inspector (sin detener el juego):
+   - Presiona **`D`** y **`H`**.
+   - **Resultado esperado:** El juego deja de reproducir sonidos inmediatamente (porque `AudioFeedbackObserver.OnDisable()` se desuscribió), pero la barra de vida, el *camera shake* y la consola continúan funcionando sin ningún error.
+3. **Desactiva `FeedbackObserver`** en la jerarquía:
+   - Presiona **`D`**.
+   - **Resultado esperado:** Desaparecen el *camera shake* y los logs de consola, mientras la interfaz sigue actualizando la vida con normalidad.
+4. **Desactiva `UIPresenter`** en la jerarquía:
+   - Presiona **`D`** y **`H`** en el teclado.
+   - **Resultado esperado:** La barra de vida y los botones dejan de sincronizarse con `PlayerHealth`, pero `PlayerHealth` continúa procesando su lógica interna **sin lanzar ninguna `NullReferenceException`**.
+5. **Vuelve a activar cualquiera de los objetos (`AudioObserver`, `FeedbackObserver`, `UIPresenter`)**:
+   - **Resultado esperado:** Al ejecutarse nuevamente `OnEnable()`, cada componente se vuelve a suscribir limpiamente y retoma su reacción al siguiente evento sin duplicar llamadas ni requerir reiniciar la escena.
