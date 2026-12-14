@@ -23,7 +23,11 @@ Un problema frecuente al programar videojuegos en Unity es concentrar reglas de 
 
 Imagina una **estación de radio**: la emisora transmite una señal al aire sin saber quién ni cuántos receptores la están escuchando.
 
-- **¿En qué consiste?** Un objeto emisor (**Publisher**) anuncia que ocurrió un evento (en C#, mediante `System.Action`) sin conocer ni guardar referencias hacia los sistemas que reaccionan (**Observers**).
+- **¿En qué consiste?** Un objeto emisor (**Publisher**) anuncia que ocurrió un suceso sin conocer ni guardar referencias hacia los sistemas que reaccionan (**Observers**).
+- **¿Para qué sirve `System.Action`?** Es un delegado predefinido de C# que funciona como una **lista de funciones (`void`) suscritas a un aviso**, evitando tener que declarar delegados manuales:
+  - `event Action` notifica un suceso simple sin enviar parámetros.
+  - `event Action<T>` (por ejemplo `Action<int>` o `Action<int, int>`) notifica el suceso y **envía datos** junto con el aviso.
+  - Al llamarlo con `?.Invoke(...)`, ejecuta en cadena todos los métodos suscritos en ese instante; si no hay ningún suscriptor (`null`), no hace nada y evita errores.
 - **Gestión del ciclo de vida (`OnEnable` / `OnDisable`):** En Unity, cada observador se suscribe al evento al activarse (`+=` en `OnEnable`) y se desuscribe al desactivarse (`-=` en `OnDisable`). Esto evita fugas de memoria (*memory leaks*) y errores cuando un objeto se apaga o se destruye.
 
 ```mermaid
