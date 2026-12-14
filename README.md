@@ -141,35 +141,41 @@ flowchart LR
 
 #### Script 1 — `Assets/Scripts/PatronObserver/PlayerHealth.cs`
 
-1. Crea el script `PlayerHealth.cs` y adjúntalo al objeto **`Player`**.
-2. Importa `UnityEngine.InputSystem` para leer las teclas `D` y `H` con `Keyboard.current`.
-3. Declara los 4 eventos públicos con `event Action` e invócalos usando `?.Invoke(...)` para no depender de ningún suscriptor.
+Crea el script `PlayerHealth.cs` y adjúntalo al objeto **`Player`**:
 
 ```csharp
-using System;
+using System; // Necesario para usar System.Action
 using UnityEngine;
-using UnityEngine.InputSystem;
+using UnityEngine.InputSystem; // Nuevo Input System de Unity
 
+// ROL DOBLE:
+// - En MVP es el MODEL (guarda datos y reglas de negocio de la salud).
+// - En Observer es el PUBLISHER (emite avisos sin conocer a quién escucha).
 public class PlayerHealth : MonoBehaviour
 {
-    [Header("Configuración")]
+    [Header("Configuración (Estado del Model)")]
     [SerializeField] private int maxHealth = 100;
     private int currentHealth;
 
-    public event Action<int, int> OnHealthChanged;
-    public event Action<int> OnDamaged;
-    public event Action<int> OnHealed;
-    public event Action OnPlayerDied;
+    // [OBSERVER - EVENTOS]: "Estaciones de radio" a las que otros scripts podrán suscribirse.
+    // Observa que aquí NO hay referencias a Slider, TextMeshPro, AudioSource ni Camera.
+    public event Action<int, int> OnHealthChanged; // Envía (vidaActual, vidaMaxima)
+    public event Action<int> OnDamaged;            // Envía (cantidadDeDaño)
+    public event Action<int> OnHealed;             // Envía (cantidadCurada)
+    public event Action OnPlayerDied;              // Aviso simple sin parámetros
 
     private void Start()
     {
         currentHealth = maxHealth;
+
+        // Publica el estado inicial cuando todos los Observers ya se suscribieron en su OnEnable().
+        // El operador '?.' evita errores si nadie está escuchando todavía.
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
     }
 
     private void Update()
     {
-        // Lectura compatible con el nuevo Input System
+        // Entrada de prueba por teclado (D = dañar, H = curar)
         if (Keyboard.current == null) return;
 
         if (Keyboard.current.dKey.wasPressedThisFrame) TakeDamage(20);
@@ -178,12 +184,17 @@ public class PlayerHealth : MonoBehaviour
 
     public void TakeDamage(int amount)
     {
+        // [REGLA DEL MODEL]: Si ya murió, ignora nuevos daños
         if (currentHealth <= 0) return;
 
+        // [REGLA DEL MODEL]: La vida nunca baja de 0
         currentHealth = Mathf.Max(0, currentHealth - amount);
+
+        // [OBSERVER]: Notifica a todos los suscriptores interesados en daño y cambio de vida
         OnDamaged?.Invoke(amount);
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
 
+        // Si acaba de llegar a 0, emite el evento de muerte
         if (currentHealth == 0)
         {
             OnPlayerDied?.Invoke();
@@ -192,14 +203,23 @@ public class PlayerHealth : MonoBehaviour
 
     public void Heal(int amount)
     {
+        // [REGLA DEL MODEL]: Un jugador muerto no puede curarse
         if (currentHealth <= 0) return;
 
+        // [REGLA DEL MODEL]: La vida nunca supera maxHealth
         currentHealth = Mathf.Min(maxHealth, currentHealth + amount);
+
+        // [OBSERVER]: Notifica curación y nuevo valor de salud
         OnHealed?.Invoke(amount);
         OnHealthChanged?.Invoke(currentHealth, maxHealth);
     }
 }
 ```
+
+**¿Qué está pasando en cada parte de este código?**
+- **Declaración de `event Action`:** Define qué notificaciones existen y qué datos transporta cada una (`<int, int>`, `<int>` o sin datos), manteniendo la palabra clave `event` para que solo `PlayerHealth` pueda dispararlas.
+- **`Start()` vs `OnEnable()`:** Inicializa la vida y lanza el primer `OnHealthChanged` en `Start()` para asegurar que los demás scripts ya hayan ejecutado antes su `OnEnable()` y estén listos escuchando.
+- **`TakeDamage` y `Heal` (Reglas + `?.Invoke`):** Primero validan las reglas del **Model** (`Mathf.Max` / `Mathf.Min` y bloqueo a `0 HP`) y luego avisan al exterior con `?.Invoke(...)` sin importar cuántos observadores existan.
 
 ---
 
@@ -207,9 +227,7 @@ public class PlayerHealth : MonoBehaviour
 
 #### 3.1. Script 2 — `Assets/Scripts/PatronObserver/HealthView.cs` (Vista Pasiva)
 
-1. Crea el script `HealthView.cs` y adjúntalo al objeto **`UI`** (`Canvas`).
-2. Registra y libera los eventos `onClick` de los botones en `OnEnable` / `OnDisable`, exponiéndolos como `Action` hacia el `Presenter`.
-3. Define `RenderHealth` y `ShowGameOver` únicamente para actualizar los controles visuales, sin cálculos ni reglas de juego.
+Crea el script `HealthView.cs` y adjúntalo al objeto **`UI`** (`Canvas`):
 
 ```csharp
 using System;
@@ -217,6 +235,9 @@ using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
 
+// [MVP - VIEW PASIVA]:
+// Solo manipula componentes visuales del Canvas y avisa cuando el usuario hace clic.
+// NO sabe cuánta vida tiene el jugador ni cuánto daño/curación aplica cada botón.
 public class HealthView : MonoBehaviour
 {
     [Header("Elementos Visuales")]
@@ -226,25 +247,29 @@ public class HealthView : MonoBehaviour
     [SerializeField] private Button damageButton;
     [SerializeField] private Button healButton;
 
-    // Eventos que la View expone hacia el Presenter
+    // [OBSERVER EN LA UI]: Eventos limpios que la View expone para que el Presenter los escuche
     public event Action OnDamageButtonClicked;
     public event Action OnHealButtonClicked;
 
     private void OnEnable()
     {
+        // [CICLO DE VIDA]: Conecta los botones de Unity al activarse la vista
         damageButton.onClick.AddListener(HandleDamageClick);
         healButton.onClick.AddListener(HandleHealClick);
     }
 
     private void OnDisable()
     {
+        // [CICLO DE VIDA]: Limpia los listeners al desactivarse para evitar fugas de memoria
         damageButton.onClick.RemoveListener(HandleDamageClick);
         healButton.onClick.RemoveListener(HandleHealClick);
     }
 
+    // Reenvía el clic del botón de Unity hacia quien esté suscrito (el Presenter)
     private void HandleDamageClick() => OnDamageButtonClicked?.Invoke();
     private void HandleHealClick() => OnHealButtonClicked?.Invoke();
 
+    // [RENDERIZADO PASIVO]: Solo dibuja los valores que el Presenter le entrega ya calculados
     public void RenderHealth(int current, int max)
     {
         healthSlider.maxValue = max;
@@ -259,15 +284,20 @@ public class HealthView : MonoBehaviour
 }
 ```
 
+**¿Qué está pasando en cada parte de este código?**
+- **Cero lógica de juego:** `HealthView` nunca resta `20` ni suma `15`; `RenderHealth` y `ShowGameOver` se limitan a pintar lo que reciben por parámetro (**Vista Pasiva**).
+- **Traducción de botones a `Action`:** Convierte `onClick` de `UnityEngine.UI` en eventos C# estándar (`OnDamageButtonClicked`, `OnHealButtonClicked`) para que el `Presenter` no tenga que tocar directamente los componentes `Button`.
+
 #### 3.2. Script 3 — `Assets/Scripts/PatronObserver/HealthPresenter.cs` (Mediador MVP)
 
-1. Crea el script `HealthPresenter.cs` y adjúntalo al objeto **`UIPresenter`**.
-2. En `OnEnable()` suscríbete a los eventos del `Model` (`OnHealthChanged`, `OnPlayerDied`) y de la `View` (`OnDamageButtonClicked`, `OnHealButtonClicked`).
-3. En `OnDisable()` desuscríbete con `-=` de todos ellos para evitar fugas de memoria.
+Crea el script `HealthPresenter.cs` y adjúntalo al objeto **`UIPresenter`**:
 
 ```csharp
 using UnityEngine;
 
+// [MVP - PRESENTER + OBSERVER]:
+// Es el puente entre PlayerHealth (Model) y HealthView (View).
+// Ninguno de los dos se conoce entre sí; este script coordina la comunicación en ambas vías.
 public class HealthPresenter : MonoBehaviour
 {
     [Header("Referencias MVP")]
@@ -278,11 +308,11 @@ public class HealthPresenter : MonoBehaviour
     {
         if (model == null || view == null) return;
 
-        // Suscripción al Model (Observer)
+        // [VÍA 1 - COMO OBSERVER DEL MODEL]: Escucha cambios de datos para actualizar la pantalla
         model.OnHealthChanged += HandleModelHealthChanged;
         model.OnPlayerDied += HandleModelPlayerDied;
 
-        // Suscripción a las acciones del usuario en la View
+        // [VÍA 2 - ESCUCHANDO A LA VIEW]: Escucha clics de botones para enviar órdenes al Model
         view.OnDamageButtonClicked += HandleDamageRequested;
         view.OnHealButtonClicked += HandleHealRequested;
     }
@@ -291,6 +321,7 @@ public class HealthPresenter : MonoBehaviour
     {
         if (model == null || view == null) return;
 
+        // [PREVENCIÓN DE MEMORY LEAKS]: Se desuscribe obligatoriamente con '-=' al apagarse
         model.OnHealthChanged -= HandleModelHealthChanged;
         model.OnPlayerDied -= HandleModelPlayerDied;
 
@@ -298,13 +329,19 @@ public class HealthPresenter : MonoBehaviour
         view.OnHealButtonClicked -= HandleHealRequested;
     }
 
+    // Respuestas cuando cambia el Model -> ordena pintar a la View
     private void HandleModelHealthChanged(int current, int max) => view.RenderHealth(current, max);
     private void HandleModelPlayerDied() => view.ShowGameOver(true);
 
+    // Respuestas cuando el usuario pulsa botones en la View -> modifica el Model
     private void HandleDamageRequested() => model.TakeDamage(20);
     private void HandleHealRequested() => model.Heal(15);
 }
 ```
+
+**¿Qué está pasando en cada parte de este código?**
+- **Convivencia Observer + MVP:** En `OnEnable()` vemos exactamente cómo **MVP usa Observer** para funcionar: `HealthPresenter` se suscribe con `+=` tanto a los eventos del `Model` como a los eventos de la `View`.
+- **Simetría `OnEnable` / `OnDisable`:** Cada línea con `+=` tiene su línea espejo con `-=` en `OnDisable()`, permitiendo apagar `UIPresenter` en plena ejecución sin romper el juego.
 
 ---
 
@@ -312,12 +349,13 @@ public class HealthPresenter : MonoBehaviour
 
 #### 4.1. Script 4 — `Assets/Scripts/PatronObserver/AudioFeedbackObserver.cs`
 
-1. Crea el script `AudioFeedbackObserver.cs` y adjúntalo al objeto **`AudioObserver`**.
-2. Suscríbete a `OnDamaged`, `OnHealed` y `OnPlayerDied` en `OnEnable()` (y desuscríbete en `OnDisable()`) para reproducir cada clip con `AudioSource.PlayOneShot`.
+Crea el script `AudioFeedbackObserver.cs` y adjúntalo al objeto **`AudioObserver`**:
 
 ```csharp
 using UnityEngine;
 
+// [OBSERVER PURO - 1 SOLA VÍA]:
+// Solo escucha a PlayerHealth para reproducir sonidos; jamás modifica la vida ni toca la UI.
 public class AudioFeedbackObserver : MonoBehaviour
 {
     [SerializeField] private PlayerHealth playerHealth;
@@ -331,6 +369,8 @@ public class AudioFeedbackObserver : MonoBehaviour
     private void OnEnable()
     {
         if (playerHealth == null) return;
+
+        // [SUSCRIPCIÓN]: Sintoniza únicamente los eventos que necesitan respuesta sonora
         playerHealth.OnDamaged += PlayDamageSound;
         playerHealth.OnHealed += PlayHealSound;
         playerHealth.OnPlayerDied += PlayDeathSound;
@@ -339,11 +379,14 @@ public class AudioFeedbackObserver : MonoBehaviour
     private void OnDisable()
     {
         if (playerHealth == null) return;
+
+        // [DESUSCRIPCIÓN]: Si apagamos AudioObserver, el sonido se silencia limpiamente
         playerHealth.OnDamaged -= PlayDamageSound;
         playerHealth.OnHealed -= PlayHealSound;
         playerHealth.OnPlayerDied -= PlayDeathSound;
     }
 
+    // Las firmas coinciden con cada Action: OnDamaged/OnHealed reciben (int), OnPlayerDied no recibe nada
     private void PlayDamageSound(int amount) => PlayClip(damageClip);
     private void PlayHealSound(int amount) => PlayClip(healClip);
     private void PlayDeathSound() => PlayClip(deathClip);
@@ -356,16 +399,21 @@ public class AudioFeedbackObserver : MonoBehaviour
 }
 ```
 
+**¿Qué está pasando en cada parte de este código?**
+- **Coincidencia de firmas con `Action`:** `PlayDamageSound(int amount)` y `PlayHealSound(int amount)` aceptan un `int` porque se suscriben a `Action<int>`, mientras que `PlayDeathSound()` no recibe parámetros porque se suscribe a `Action`.
+- **Independencia total:** Si mañana eliminas este script del proyecto, ni `PlayerHealth` ni la UI se enteran.
+
 #### 4.2. Script 5 — `Assets/Scripts/PatronObserver/CameraAndLogObserver.cs`
 
-1. Crea el script `CameraAndLogObserver.cs` y adjúntalo al objeto **`FeedbackObserver`**.
-2. Al recibir `OnDamaged`, incrementa `hitsTaken`, imprime el golpe en consola, verifica si se alcanzó el logro de 3 impactos y ejecuta la corrutina `ShakeCamera()`.
-3. Al recibir `OnPlayerDied`, imprime la advertencia de muerte en consola.
+Crea el script `CameraAndLogObserver.cs` y adjúntalo al objeto **`FeedbackObserver`**:
 
 ```csharp
 using System.Collections;
 using UnityEngine;
 
+// [OBSERVER PURO - MÚLTIPLES REACCIONES]:
+// Demuestra que un observador puede mantener su propio estado local (hitsTaken)
+// para gestionar efectos de cámara, logs y logros sin ensuciar PlayerHealth.
 public class CameraAndLogObserver : MonoBehaviour
 {
     [SerializeField] private PlayerHealth playerHealth;
@@ -373,11 +421,14 @@ public class CameraAndLogObserver : MonoBehaviour
     [SerializeField] private float shakeDuration = 0.15f;
     [SerializeField] private float shakeMagnitude = 0.2f;
 
+    // Estado propio de este Observer para contar impactos recibidos
     private int hitsTaken = 0;
 
     private void OnEnable()
     {
         if (playerHealth == null) return;
+
+        // Solo se suscribe a los eventos que le importan (ignora OnHealed y OnHealthChanged)
         playerHealth.OnDamaged += HandleDamage;
         playerHealth.OnPlayerDied += HandleDeath;
     }
@@ -385,18 +436,22 @@ public class CameraAndLogObserver : MonoBehaviour
     private void OnDisable()
     {
         if (playerHealth == null) return;
+
         playerHealth.OnDamaged -= HandleDamage;
         playerHealth.OnPlayerDied -= HandleDeath;
     }
 
     private void HandleDamage(int amount)
     {
+        // 1. Registro en consola
         hitsTaken++;
         Debug.Log($"[Observer Log] Golpe #{hitsTaken} recibido (-{amount} HP).");
 
+        // 2. Sistema simple de logros desacoplado del jugador
         if (hitsTaken == 3)
             Debug.Log("[Logro Desbloqueado] ¡Sobreviviente! Has resistido 3 impactos.");
 
+        // 3. Efecto visual de sacudida en la cámara
         if (cameraTransform != null)
             StartCoroutine(ShakeCamera());
     }
@@ -424,6 +479,10 @@ public class CameraAndLogObserver : MonoBehaviour
     }
 }
 ```
+
+**¿Qué está pasando en cada parte de este código?**
+- **Suscripción selectiva:** A diferencia de la UI o el audio, este script ignora `OnHealed` y `OnHealthChanged`; un Observer solo escucha aquello que necesita.
+- **Estado propio desacoplado (`hitsTaken`):** El conteo de golpes para desbloquear el logro vive aquí y no dentro de `PlayerHealth`, manteniendo el modelo del jugador limpio y enfocado solo en la salud.
 
 ---
 
