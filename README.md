@@ -8,7 +8,7 @@
 | **Entorno** | Unity 6 (`6000.6.6f1`), URP, Input System (`1.20.0`), TextMeshPro |
 | **Escena y Scripts** | `Assets/Scenes/Patron Observer/PatronObserver.unity` · `Assets/Scripts/PatronObserver/` |
 
-![Arquitectura Observer + MVP en Unity](docs/images/arquitectura_observer_mvp.jpg)
+![Arquitectura Observer + MVP en Unity](docs/images/arquitectura_observer_mvp.png)
 
 **Descripción breve:** Escena interactiva donde el jugador (`100 HP`) recibe daño (`-20`) o se cura (`+15`) por teclado o botones UI. Cada cambio actualiza la barra de salud, el panel de *Game Over*, los sonidos, el *camera shake* y un sistema de logros en consola, **sin que `PlayerHealth` tenga referencias a ninguno de ellos**.
 
