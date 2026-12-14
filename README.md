@@ -13,24 +13,6 @@
 
 La escena **`PatronObserver.unity`** implementa un sistema de salud (`100 HP`) donde el jugador recibe daño (`-20 HP`) o se cura (`+15 HP`) mediante teclado o botones en pantalla. Cada cambio notifica de forma reactiva a la barra de vida, al panel de *Game Over*, a los efectos de sonido, al *camera shake* y a un detector de logros en consola, **sin que `PlayerHealth` conozca a ninguno de estos sistemas**.
 
-```mermaid
-flowchart LR
-    classDef model fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#0f172a
-    classDef mvp fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
-    classDef audio fill:#f3e8ff,stroke:#9333ea,stroke-width:2px,color:#0f172a
-    classDef cam fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
-
-    PH["PlayerHealth (Model / Publisher)"]:::model
-    MVP_BOX["HealthPresenter + HealthView (UI MVP)"]:::mvp
-    AUD["AudioFeedbackObserver (SFX)"]:::audio
-    CAM["CameraAndLogObserver (Camara y Logros)"]:::cam
-
-    PH -. "OnHealthChanged / OnPlayerDied" .-> MVP_BOX
-    MVP_BOX -- "TakeDamage(20) / Heal(15)" --> PH
-    PH -. "OnDamaged / OnHealed / OnPlayerDied" .-> AUD
-    PH -. "OnDamaged / OnPlayerDied" .-> CAM
-```
-
 ---
 
 ## ¿Qué vamos a aprender con este ejercicio?
@@ -54,89 +36,28 @@ flowchart LR
 | `AudioFeedbackObserver.cs` | **Observer Independiente** | Escucha daño, curación y muerte para reproducir `Damage.mp3`, `Heal.mp3` y `Dead.mp3` con `PlayOneShot`. | `PlayerHealth` y `AudioSource`. |
 | `CameraAndLogObserver.cs` | **Observer Independiente** | Ejecuta la corrutina `ShakeCamera()`, registra impactos en consola y desbloquea un logro al 3.er golpe. | `PlayerHealth` y `Main Camera`. |
 
-### Diagrama Detallado de Notificaciones y Dependencias
+### Flujo General
 
-- **Línea continua (`-->`):** Llamada o referencia directa.
-- **Línea punteada (`-.->`):** Notificación desacoplada por evento `System.Action` (`+= OnEnable` / `-= OnDisable`).
-
-```mermaid
-flowchart TD
-    classDef input fill:#f1f5f9,stroke:#64748b,stroke-width:1.5px,color:#0f172a
-    classDef model fill:#dbeafe,stroke:#2563eb,stroke-width:2.5px,color:#0f172a
-    classDef eventNode fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#9a3412
-    classDef presenter fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
-    classDef view fill:#ccfbf1,stroke:#0d9488,stroke-width:2px,color:#0f172a
-    classDef audio fill:#f3e8ff,stroke:#9333ea,stroke-width:2px,color:#0f172a
-    classDef cam fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
-
-    subgraph Entradas["Entradas del Jugador"]
-        Keys["Teclado Input System: D (-20) / H (+15)"]:::input
-        Btns["Botones UI: BtnTakeDamage / BtnHeal"]:::input
-    end
-
-    subgraph Core["Model / Publisher (Obj: Player — 0 referencias a suscriptores)"]
-        Model["PlayerHealth.cs (maxHealth = 100, currentHealth)"]:::model
-        E1["event Action: OnHealthChanged(current, max)"]:::eventNode
-        E2["event Action: OnDamaged(amount)"]:::eventNode
-        E3["event Action: OnHealed(amount)"]:::eventNode
-        E4["event Action: OnPlayerDied()"]:::eventNode
-        Model --- E1
-        Model --- E2
-        Model --- E3
-        Model --- E4
-    end
-
-    subgraph MVP["Capa Model-View-Presenter"]
-        Presenter["HealthPresenter.cs (Mediador — Obj: UIPresenter)"]:::presenter
-        View["HealthView.cs (Vista Pasiva — Obj: UI Canvas)"]:::view
-    end
-
-    subgraph Observers["Observers Independientes"]
-        Audio["AudioFeedbackObserver.cs (Damage / Heal / Dead SFX)"]:::audio
-        Cam["CameraAndLogObserver.cs (ShakeCamera + Console + Logro x3)"]:::cam
-    end
-
-    Keys -->|"Keyboard.current"| Model
-    Btns -->|"onClick"| View
-    View -.->|"OnDamageButtonClicked / OnHealButtonClicked"| Presenter
-    Presenter -->|"TakeDamage(20) / Heal(15)"| Model
-
-    E1 -.-> Presenter
-    E4 -.-> Presenter
-    Presenter -->|"RenderHealth(cur, max) / ShowGameOver(true)"| View
-
-    E2 -.-> Audio
-    E3 -.-> Audio
-    E4 -.-> Audio
-
-    E2 -.-> Cam
-    E4 -.-> Cam
-```
-
-### Secuencia Reactiva al Recibir Daño (`-20 HP`)
+*(Línea punteada `-.->` = evento desacoplado · Línea continua `-->` = llamada directa)*
 
 ```mermaid
-sequenceDiagram
-    actor User as Jugador
-    participant View as HealthView (UI)
-    participant Pres as HealthPresenter
-    participant Model as PlayerHealth (Model)
-    participant Audio as AudioFeedbackObserver
-    participant Cam as CameraAndLogObserver
+flowchart LR
+    classDef model fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#0f172a
+    classDef mvp fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
+    classDef obs fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
 
-    User->>View: Clic en BtnTakeDamage (o tecla D directo al Model)
-    View-->>Pres: OnDamageButtonClicked()
-    Pres->>Model: TakeDamage(20)
-    Note over Model: currentHealth = Max(0, currentHealth - 20)
-    Model-->>Audio: OnDamaged(20) -> PlayOneShot(Damage.mp3)
-    Model-->>Cam: OnDamaged(20) -> ShakeCamera() + Log (+ Logro en golpe #3)
-    Model-->>Pres: OnHealthChanged(current, 100)
-    Pres->>View: RenderHealth(current, 100)
-    opt Si currentHealth == 0
-        Model-->>Pres: OnPlayerDied() -> ShowGameOver(true)
-        Model-->>Audio: OnPlayerDied() -> PlayOneShot(Dead.mp3)
-        Model-->>Cam: OnPlayerDied() -> LogWarning(Muerte)
-    end
+    Model["PlayerHealth (Model)"]:::model
+    Presenter["HealthPresenter (Presenter)"]:::mvp
+    View["HealthView (UI Pasiva)"]:::mvp
+    Audio["AudioFeedbackObserver (Audio)"]:::obs
+    Cam["CameraAndLogObserver (Camara y Logs)"]:::obs
+
+    Model -. "Eventos" .-> Presenter
+    Presenter <-->|"UI / Botones"| View
+    Presenter -- "Daño / Curación" --> Model
+
+    Model -. "Eventos" .-> Audio
+    Model -. "Eventos" .-> Cam
 ```
 
 ---
