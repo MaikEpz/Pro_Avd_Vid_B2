@@ -17,28 +17,66 @@ La escena **`PatronObserver.unity`** implementa un sistema de salud (`100 HP`) d
 
 ## ¿Qué vamos a aprender con este ejercicio?
 
-- **Desacoplar la lógica del juego (`System.Action`):** El modelo (`PlayerHealth`) publica eventos con `?.Invoke(...)` sin guardar referencias a la UI, al audio ni a la cámara.
-- **Evitar fugas de memoria (`OnEnable` / `OnDisable`):** Cada observador se suscribe con `+=` en `OnEnable()` y se desuscribe con `-=` en `OnDisable()`, evitando referencias colgantes (*memory leaks*) al desactivar o destruir objetos.
-- **Aplicar Model-View-Presenter (MVP):**
-  - **Model (`PlayerHealth`):** Estado y reglas puras de salud (`0` a `100`).
-  - **View Pasiva (`HealthView`):** Solo dibuja el `Slider`, el texto `TMP` y el panel `Game Over`, y emite clics de botones sin lógica de negocio.
-  - **Presenter (`HealthPresenter`):** Mediador que sincroniza `Model` y `View` en ambos sentidos para lograr un sistema reactivo, escalable y fácil de probar.
+El objetivo de esta práctica es evitar el error clásico de meter UI, sonidos, cámara y reglas de vida dentro de un mismo script. Para lograrlo, aplicamos dos conceptos que primero conviene entender **por separado**:
+
+### 1. El Patrón Observer (de forma aislada)
+
+Imagina una **estación de radio**: la emisora transmite una señal al aire sin saber quién ni cuántos aparatos la están escuchando.
+
+- **¿Qué problema resuelve?** Permite que un objeto (**Publisher**) avise que algo ocurrió (`System.Action`) sin tener referencias directas a los sistemas que reaccionan (**Observers**).
+- **Ciclo de vida seguro (`OnEnable` / `OnDisable`):** Cada observador "sintoniza" el evento con `+=` en `OnEnable()` y se desconecta con `-=` en `OnDisable()`. Así evitamos fugas de memoria (*memory leaks*) o errores cuando un objeto se apaga o se destruye.
+- **¿Qué hace referencia a Observer en nuestro código?** Los eventos `event Action` declarados en `PlayerHealth` (`OnHealthChanged`, `OnDamaged`, `OnHealed`, `OnPlayerDied`) y los suscriptores que reaccionan a ellos, como `AudioFeedbackObserver` y `CameraAndLogObserver`.
+
+```mermaid
+flowchart LR
+    classDef pub fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#0f172a
+    classDef sub fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
+
+    P["Publisher (Emite eventos Action)"]:::pub
+    O1["Observer A (Audio)"]:::sub
+    O2["Observer B (Camara / Logs)"]:::sub
+
+    P -. "Notifica sin conocerlos" .-> O1
+    P -. "Notifica sin conocerlos" .-> O2
+```
+
+### 2. La Arquitectura MVP — Model-View-Presenter (de forma aislada)
+
+Mientras Observer trata sobre *notificar eventos*, **MVP** trata sobre **cómo organizar una interfaz gráfica (UI)** dividiéndola en tres responsabilidades para que el `Canvas` nunca contenga reglas del juego:
+
+- **Model (Datos y reglas):** Guarda la información real y valida las reglas de negocio. No sabe que existe una pantalla ni botones.
+- **View Pasiva (Pantalla "tonta"):** Solo dibuja lo que le ordenan (`Slider`, `TextMeshPro`, paneles) y avisa cuando el usuario pulsa un botón. No calcula ni decide nada.
+- **Presenter (Mediador / Traductor):** Está en medio de los dos. Recibe los clics de la `View` para pedir cambios al `Model`, y toma los datos nuevos del `Model` para mandarlos a pintar en la `View`.
+- **¿Qué hace referencia a MVP en nuestro código?** La tríada formada por `PlayerHealth` (**Model**), `HealthView` (**View pasiva** en el `Canvas`) y `HealthPresenter` (**Presenter**).
+
+```mermaid
+flowchart LR
+    classDef model fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#0f172a
+    classDef mvp fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
+
+    M["Model (Datos y Reglas)"]:::model
+    PR["Presenter (Mediador)"]:::mvp
+    V["View Pasiva (Controles UI)"]:::mvp
+
+    M <-->|"Lee estado / Pide cambios"| PR
+    PR <-->|"Actualiza UI / Recibe clics"| V
+```
 
 ---
 
 ## Arquitectura del Sistema
 
-| Script | Rol Arquitectónico | Responsabilidad Principal | Dependencias |
-| :--- | :--- | :--- | :--- |
-| `PlayerHealth.cs` | **Model / Publisher** | Mantiene `maxHealth` (`100`) y `currentHealth`, ejecuta `TakeDamage` y `Heal`, lee teclas `D`/`H` y emite 4 eventos `Action`. | **Ninguna** (no conoce a ningún suscriptor). |
-| `HealthView.cs` | **View Pasiva (MVP)** | Actualiza `healthSlider`, `healthText` y `gameOverPanel`; expone `OnDamageButtonClicked` y `OnHealButtonClicked`. | Solo sus controles UI (`Slider`, `TMP`, `Button`). |
-| `HealthPresenter.cs` | **Presenter (MVP)** | Escucha al `Model` para actualizar la `View`, y escucha los botones de la `View` para invocar métodos del `Model`. | `PlayerHealth` y `HealthView`. |
-| `AudioFeedbackObserver.cs` | **Observer Independiente** | Escucha daño, curación y muerte para reproducir `Damage.mp3`, `Heal.mp3` y `Dead.mp3` con `PlayOneShot`. | `PlayerHealth` y `AudioSource`. |
-| `CameraAndLogObserver.cs` | **Observer Independiente** | Ejecuta la corrutina `ShakeCamera()`, registra impactos en consola y desbloquea un logro al 3.er golpe. | `PlayerHealth` y `Main Camera`. |
+### ¿Cómo conviven Observer y MVP juntos en este proyecto?
 
-### Flujo General
+Una vez entendidos por separado, ver cómo encajan en la escena es muy sencillo: **no compiten entre sí, se encastran uno con otro**:
 
-*(Línea punteada `-.->` = evento desacoplado · Línea continua `-->` = llamada directa)*
+1. **`PlayerHealth` cumple los dos papeles al mismo tiempo:** Es el **Publisher** del patrón Observer y, a la vez, es el **Model** de MVP.
+2. **MVP usa Observer por dentro para enterarse de los cambios:** En lugar de que `HealthPresenter` pregunte en cada `Update()` cuánta vida queda, **se suscribe como un Observer más** a los eventos de `PlayerHealth` (y también escucha los eventos de clic de `HealthView`).
+3. **Regla práctica de diseño en el proyecto:**
+   - **Sistemas de 1 sola vía (solo reaccionan):** El **Audio** y la **Cámara** nunca modifican la vida del jugador, solo reaccionan cuando cambia. Por eso usan **Observer puro**.
+   - **Sistemas de 2 vías (muestran y modifican):** La **UI** muestra la barra de vida *y además* tiene botones que dañan o curan al jugador. Por eso usa **MVP** apoyado en **Observer**, manteniendo el `Canvas` libre de lógica de negocio.
+
+*(Línea punteada `-.->` = evento `Action` desacoplado · Línea continua `-->` = llamada directa a método)*
 
 ```mermaid
 flowchart LR
@@ -46,36 +84,36 @@ flowchart LR
     classDef mvp fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#0f172a
     classDef obs fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#0f172a
 
-    Model["PlayerHealth (Model / Publisher)"]:::model
+    Model["PlayerHealth (Model y Publisher)"]:::model
 
-    subgraph GrupoMVP["MVP (UI Bidireccional)"]
+    subgraph GrupoMVP["2 Vias: Arquitectura MVP"]
         Presenter["HealthPresenter (Presenter y Observer)"]:::mvp
         View["HealthView (View Pasiva)"]:::mvp
     end
 
-    subgraph GrupoObs["Observers Puros (Unidireccionales)"]
+    subgraph GrupoObs["1 Via: Observers Puros"]
         Audio["AudioFeedbackObserver (Audio)"]:::obs
         Cam["CameraAndLogObserver (Camara y Logs)"]:::obs
     end
 
-    Model -. "Eventos" .-> Presenter
-    Presenter <-->|"UI / Botones"| View
-    Presenter -- "Daño / Curación" --> Model
+    Model -. "Eventos de salud" .-> Presenter
+    Presenter -- "Pinta UI" --> View
+    View -. "Clics de botones" .-> Presenter
+    Presenter -- "TakeDamage / Heal" --> Model
 
-    Model -. "Eventos" .-> Audio
-    Model -. "Eventos" .-> Cam
+    Model -. "Eventos de salud" .-> Audio
+    Model -. "Eventos de salud" .-> Cam
 ```
 
-### ¿Cómo conviven el Patrón Observer y MVP en este proyecto?
+### Rol de cada Script del Proyecto
 
-Ambos patrones trabajan juntos porque resuelven dos problemas distintos dentro de la misma escena:
-
-1. **Observer es el mecanismo de comunicación y MVP es la organización de la UI:** Observer define *cómo* se notifican los cambios sin acoplar clases (`event Action`), mientras que MVP define *cómo* separar la interfaz gráfica de la lógica del jugador.
-2. **`PlayerHealth` cumple un doble rol:** Para el patrón Observer es el **Publisher** que emite los eventos; para MVP es el **Model** que guarda el estado y las reglas de salud.
-3. **`HealthPresenter` es el punto donde ambos patrones se unen:** Frente a `PlayerHealth` funciona como **un Observer más** (se suscribe a `OnHealthChanged` y `OnPlayerDied`), pero además observa los eventos de clic de `HealthView` para enviar comandos (`TakeDamage` y `Heal`) de regreso al `Model`.
-4. **¿Por qué Audio y Cámara son Observers puros y la UI usa MVP?:**
-   - **Audio y Cámara son unidireccionales:** Solo reaccionan cuando la vida cambia y nunca modifican el estado del jugador; un **Observer directo** es suficiente.
-   - **La UI es bidireccional:** Muestra datos en pantalla (`Slider`, `TMP`, `GameOverPanel`) *y además* recibe acciones del usuario (`BtnTakeDamage`, `BtnHeal`). **MVP** (apoyado internamente en eventos Observer) evita meter lógica de juego dentro del `Canvas`.
+| Script | Patrón al que pertenece | Rol | Responsabilidad Principal | ¿A quién conoce? |
+| :--- | :--- | :--- | :--- | :--- |
+| `PlayerHealth.cs` | **Observer + MVP** | **Publisher / Model** | Guarda la vida (`0..100`), procesa `TakeDamage` y `Heal`, lee teclas `D`/`H` y emite 4 eventos `Action`. | **A nadie** (0 suscriptores). |
+| `HealthView.cs` | **MVP** | **View Pasiva** | Actualiza `healthSlider`, `healthText` y `gameOverPanel`; avisa cuando se pulsan los botones. | Solo a sus controles UI (`Slider`, `TMP`, `Button`). |
+| `HealthPresenter.cs` | **MVP + Observer** | **Presenter (y Observer)** | Se suscribe a `PlayerHealth` para pintar `HealthView`, y escucha los botones de `HealthView` para llamar a `PlayerHealth`. | A `PlayerHealth` y `HealthView`. |
+| `AudioFeedbackObserver.cs` | **Observer** | **Observer Puro** | Se suscribe a daño, curación y muerte para reproducir `Damage.mp3`, `Heal.mp3` y `Dead.mp3`. | A `PlayerHealth` y `AudioSource`. |
+| `CameraAndLogObserver.cs` | **Observer** | **Observer Puro** | Se suscribe a daño y muerte para ejecutar `ShakeCamera()`, registrar logs y desbloquear el logro al 3.er golpe. | A `PlayerHealth` y `Main Camera`. |
 
 ---
 
